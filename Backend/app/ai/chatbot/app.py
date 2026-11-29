@@ -41,7 +41,13 @@ def chat(
     key = response_cache.make_key(
         user_id,
         "planner",
-        [message.model_dump() for message in request.messages],
+        [
+            {
+                "role": message.role,
+                "content": response_cache.normalize(message.content),
+            }
+            for message in request.messages
+        ],
         response_cache.normalize(context or ""),
     )
     cached = response_cache.get(key)

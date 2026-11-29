@@ -98,6 +98,35 @@ class TestChatCache:
         assert second.json()['reply'] == 'answer'
         assert calls == 1
 
+    def test_case_and_whitespace_variants_share_cache(self):
+        client = TestClient(app)
+        app.dependency_overrides[get_current_user_id] = lambda: 1
+        try:
+            with (
+                mock.patch(
+                    'app.ai.planner.service.build_context', return_value='planner data'
+                ),
+                mock.patch(
+                    'app.ai.chatbot.app.chat_service.get_reply', return_value='answer'
+                ) as reply,
+            ):
+                for message in (
+                    'What should I focus on?',
+                    '  what   should i focus on?  ',
+                ):
+                    response = client.post(
+                        '/ai/chat',
+                        json={
+                            'messages': [{'role': 'user', 'content': message}],
+                            'context': None,
+                        },
+                    )
+                    assert response.status_code == 200
+                    assert response.json()['reply'] == 'answer'
+            assert reply.call_count == 1
+        finally:
+            app.dependency_overrides.pop(get_current_user_id, None)
+
     def test_different_question_is_not_reused(self):
         client = TestClient(app)
         app.dependency_overrides[get_current_user_id] = lambda: 1
