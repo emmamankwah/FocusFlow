@@ -5,6 +5,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from fastapi import HTTPException
+
 # Add Backend directory to sys.path
 backend_dir = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(backend_dir))
@@ -173,15 +175,42 @@ class PipelineTests(unittest.TestCase):
 
 
 class RetrieverTests(unittest.TestCase):
-    def test_maps_rows(self):
-        rows = [
+    def test_merges_vector_and_keyword_results_and_deduplicates_chunks(self):
+        vector_rows = [
             {
+                "id": 10,
                 "document_id": 3,
                 "title": "Doc",
                 "chunk_index": 2,
-                "content": "passage",
+                "content": "shared passage",
                 "score": 0.87,
-            }
+            },
+            {
+                "id": 12,
+                "document_id": 3,
+                "title": "Doc",
+                "chunk_index": 3,
+                "content": "vector passage",
+                "score": 0.81,
+            },
+        ]
+        keyword_rows = [
+            {
+                "id": 11,
+                "document_id": 3,
+                "title": "Doc",
+                "chunk_index": 4,
+                "content": "keyword passage",
+                "score": 0.5,
+            },
+            {
+                "id": 10,
+                "document_id": 3,
+                "title": "Doc",
+                "chunk_index": 2,
+                "content": "shared passage",
+                "score": 0.6,
+            },
         ]
 
         with mock.patch.object(
@@ -189,29 +218,32 @@ class RetrieverTests(unittest.TestCase):
         ) as embed, mock.patch.object(
             retriever.embeddings, "vector_to_sql", return_value="[0.1,0.2]"
         ), mock.patch.object(
-            retriever.vector_store, "search_chunks", return_value=rows
-        ) as search:
-            result = retriever.retrieve(5, "question", top_k=3, document_ids=[3])
+            retriever.vector_store, "search_chunks", return_value=vector_rows
+        ) as vector_search, mock.patch.object(
+            retriever.vector_store,
+            "search_keyword_chunks",
+            return_value=keyword_rows,
+        ) as keyword_search:
+            result = retriever.retrieve(5, "question", top_k=2, document_ids=[3])
 
         embed.assert_called_once_with("question")
-        search.assert_called_once_with(
+        vector_search.assert_called_once_with(
             user_id=5,
             query_vector="[0.1,0.2]",
-            top_k=3,
+            top_k=4,
             document_ids=[3],
         )
-        self.assertEqual(
-            result,
-            [
-                {
-                    "documentId": 3,
-                    "title": "Doc",
-                    "chunkIndex": 2,
-                    "content": "passage",
-                    "score": 0.87,
-                }
-            ],
+        keyword_search.assert_called_once_with(
+            user_id=5,
+            query="question",
+            top_k=4,
+            document_ids=[3],
         )
+        self.assertEqual(len(result), 2)
+        self.assertEqual(result[0]["content"], "shared passage")
+        self.assertIn("keyword passage", [row["content"] for row in result])
+        self.assertEqual(len({row["content"] for row in result}), len(result))
+        self.assertTrue(all(0 <= row["score"] <= 1 for row in result))
 
 
 class PipelineAnswerTests(unittest.TestCase):
@@ -263,9 +295,10 @@ class DocumentUploadTests(unittest.TestCase):
         with mock.patch.object(
             rag_routes.ingest, "max_upload_bytes", return_value=4
         ):
-            result = rag_routes.upload_document(upload, title=None, user_id=1)
+            with self.assertRaises(HTTPException) as raised:
+                rag_routes.upload_document(upload, title=None, user_id=1)
 
-        self.assertIn("error", result)
+        self.assertEqual(raised.exception.status_code, 413)
 
     def test_passes_bounded_data_to_ingest(self):
         upload = SimpleNamespace(
@@ -287,6 +320,43 @@ class DocumentUploadTests(unittest.TestCase):
             1, "Small", "small.txt", "text/plain", b"1234"
         )
         self.assertEqual(result["id"], 1)
+
+
+class DocumentRouteErrorTests(unittest.TestCase):
+    def test_get_missing_document_returns_404(self):
+        with mock.patch.object(
+            rag_routes.vector_store, "get_document", return_value=None
+        ):
+            with self.assertRaises(HTTPException) as raised:
+                rag_routes.get_document(1, user_id=1)
+
+        self.assertEqual(raised.exception.status_code, 404)
+
+    def test_delete_missing_document_returns_404(self):
+        with mock.patch.object(
+            rag_routes.vector_store, "delete_document", return_value=False
+        ):
+            with self.assertRaises(HTTPException) as raised:
+                rag_routes.delete_document(1, user_id=1)
+
+        self.assertEqual(raised.exception.status_code, 404)
+
+    def test_empty_query_returns_400(self):
+        payload = rag_routes.RagQuery(query="   ")
+
+        with self.assertRaises(HTTPException) as raised:
+            rag_routes.rag_query(payload, user_id=1)
+
+        self.assertEqual(raised.exception.status_code, 400)
+
+    def test_database_failure_returns_503(self):
+        with mock.patch.object(
+            rag_routes.vector_store, "list_documents", side_effect=ConnectionError
+        ):
+            with self.assertRaises(HTTPException) as raised:
+                rag_routes.list_documents(user_id=1)
+
+        self.assertEqual(raised.exception.status_code, 503)
 
 
 if __name__ == "__main__":
