@@ -11,7 +11,7 @@ The same routes are exposed two ways:
 from fastapi import APIRouter, Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.ai import response_cache
+from app.ai.response_cache import response_cache
 from app.ai.rate_limit import ai_user_rate_limit
 from app.ai.planner import service as planner_service
 

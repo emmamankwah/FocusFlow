@@ -47,6 +47,14 @@ class ResponseCache:
         self.hits = 0
         self.misses = 0
 
+    @staticmethod
+    def make_key(*parts: Any) -> str:
+        return make_key(*parts)
+
+    @staticmethod
+    def normalize(text: str) -> str:
+        return normalize(text)
+
     def get(self, key: str) -> Any | None:
         with self._lock:
             item = self._entries.get(key)

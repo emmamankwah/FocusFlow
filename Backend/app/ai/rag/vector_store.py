@@ -3,8 +3,14 @@
 from __future__ import annotations
 
 import json
+import time
+from threading import Lock
 
 from app.authentication.settings.db import database_connection
+
+_FINGERPRINT_TTL_SECONDS = 5
+_fingerprint_cache: dict[int, tuple[float, str]] = {}
+_fingerprint_lock = Lock()
 
 
 def _connect():
@@ -12,6 +18,12 @@ def _connect():
     if connection is None:
         raise ConnectionError("Database connection failed.")
     return connection
+
+
+def invalidate_document_fingerprint(user_id: int) -> None:
+    """Force the next answer to rebuild its context for this user."""
+    with _fingerprint_lock:
+        _fingerprint_cache.pop(user_id, None)
 
 
 def create_document(
@@ -33,6 +45,7 @@ def create_document(
             )
             row = cursor.fetchone()
         connection.commit()
+        invalidate_document_fingerprint(user_id)
         return dict(row)
     except Exception:
         connection.rollback()
@@ -76,6 +89,7 @@ def store_document_chunks(
                 (document_id, user_id),
             )
         connection.commit()
+        invalidate_document_fingerprint(user_id)
     except Exception:
         connection.rollback()
         raise
@@ -99,6 +113,7 @@ def set_document_status(
             )
             row = cursor.fetchone()
         connection.commit()
+        invalidate_document_fingerprint(user_id)
         return row is not None
     except Exception:
         connection.rollback()
@@ -143,6 +158,12 @@ def get_document(user_id: int, document_id: int) -> dict | None:
 
 def document_fingerprint(user_id: int) -> str:
     """Summarise the user's document state for cache invalidation."""
+    now = time.monotonic()
+    with _fingerprint_lock:
+        cached = _fingerprint_cache.get(user_id)
+        if cached is not None and cached[0] > now:
+            return cached[1]
+
     connection = _connect()
     try:
         with connection.cursor() as cursor:
@@ -155,9 +176,16 @@ def document_fingerprint(user_id: int) -> str:
                 (row["id"], row["status"], row["updated_at"].isoformat())
                 for row in cursor.fetchall()
             ]
-        return json.dumps(rows, separators=(",", ":"))
+        value = json.dumps(rows, separators=(",", ":"))
     finally:
         connection.close()
+
+    with _fingerprint_lock:
+        _fingerprint_cache[user_id] = (
+            time.monotonic() + _FINGERPRINT_TTL_SECONDS,
+            value,
+        )
+    return value
 
 
 def delete_document(user_id: int, document_id: int) -> bool:
@@ -170,6 +198,7 @@ def delete_document(user_id: int, document_id: int) -> bool:
             )
             row = cursor.fetchone()
         connection.commit()
+        invalidate_document_fingerprint(user_id)
         return row is not None
     except Exception:
         connection.rollback()

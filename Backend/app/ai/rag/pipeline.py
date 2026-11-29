@@ -30,7 +30,7 @@ def answer(
     top_k: int | None = None,
     document_ids: list[int] | None = None,
 ) -> dict:
-    from app.ai import response_cache
+    from app.ai.response_cache import response_cache
 
     from . import retriever, vector_store
 
