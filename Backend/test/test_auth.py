@@ -669,6 +669,49 @@ class AuthFlowTests(unittest.TestCase):
             self.assertEqual(response.status_code, 422)
             self.assertIn("detail", response.json())
 
+    def test_reset_flow_does_not_reveal_account_existence(self):
+        known_email, _ = self._verified_user()
+        unknown_email = _email()
+        self.emails.append(unknown_email)
+
+        known_verify = self.client.post(
+            "/auth/verify-reset-otp",
+            json={"email": known_email, "otp": "000000"},
+        )
+        unknown_verify = self.client.post(
+            "/auth/verify-reset-otp",
+            json={"email": unknown_email, "otp": "000000"},
+        )
+        self.assertEqual(known_verify.status_code, unknown_verify.status_code)
+        self.assertEqual(known_verify.json(), unknown_verify.json())
+        self.assertEqual(
+            known_verify.json().get("error"),
+            "Invalid or expired verification code.",
+        )
+
+        known_reset = self.client.post(
+            "/auth/reset-password",
+            json={
+                "email": known_email,
+                "otp": "000000",
+                "newPassword": NEW_PASSWORD,
+            },
+        )
+        unknown_reset = self.client.post(
+            "/auth/reset-password",
+            json={
+                "email": unknown_email,
+                "otp": "000000",
+                "newPassword": NEW_PASSWORD,
+            },
+        )
+        self.assertEqual(known_reset.status_code, unknown_reset.status_code)
+        self.assertEqual(known_reset.json(), unknown_reset.json())
+        self.assertEqual(
+            known_reset.json().get("error"),
+            "Invalid or expired verification code.",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
