@@ -76,6 +76,25 @@ OTP_SEND_WINDOW_SECONDS = 15 * 60
 OTP_FAILED_LIMIT = 10
 OTP_FAILED_WINDOW_SECONDS = 15 * 60
 
+# Failed logins are counted per account and per source IP so neither targeted
+# guessing nor password spraying gets a free pass.
+LOGIN_EMAIL_FAILED_LIMIT = int(os.getenv("LOGIN_EMAIL_FAILED_LIMIT", "5"))
+LOGIN_IP_FAILED_LIMIT = int(os.getenv("LOGIN_IP_FAILED_LIMIT", "20"))
+LOGIN_FAILED_WINDOW_SECONDS = int(
+    os.getenv("LOGIN_FAILED_WINDOW_SECONDS", str(15 * 60))
+)
+
+RESET_OTP_ERROR = "Invalid or expired verification code."
+
+login_email_failure_limiter = RedisSlidingWindowLimiter(
+    "login-email",
+    ((LOGIN_EMAIL_FAILED_LIMIT, LOGIN_FAILED_WINDOW_SECONDS),),
+)
+login_ip_failure_limiter = RedisSlidingWindowLimiter(
+    "login-ip",
+    ((LOGIN_IP_FAILED_LIMIT, LOGIN_FAILED_WINDOW_SECONDS),),
+)
+
 otp_send_limiter = RedisSlidingWindowLimiter(
     "otp-send",
     ((1, OTP_SEND_COOLDOWN_SECONDS), (OTP_SEND_LIMIT, OTP_SEND_WINDOW_SECONDS)),
@@ -195,6 +214,14 @@ def check_otp(email: str, otp: str) -> str | None:
     return None
 
 
+def _reset_otp_error(email: str, otp: str) -> str | None:
+    error = check_otp(email, otp)
+    if error is None:
+        return None
+    if error.startswith("Too many failed attempts"):
+        return error
+    return RESET_OTP_ERROR
+
 
 def register_user(user_data: UserRegister) -> Dict[str, str]:
     email = user_data.email.strip()
@@ -250,13 +277,27 @@ def register_user(user_data: UserRegister) -> Dict[str, str]:
     return {"message": "Verification code sent. Check your email."}
 
 
-def login_user(user: UserLogin) -> Dict[str, str]:
-    existing_user = get_user_by_email(user.email.strip())
+def login_user(user: UserLogin, client_ip: str | None = None) -> Dict[str, str]:
+    email = user.email.strip()
+    email_key = _rate_limit_key(email)
+    ip_key = _rate_limit_key(client_ip or "unknown")
 
-    if not existing_user:
-        return {"error": "Invalid email or password."}
+    wait = max(
+        login_email_failure_limiter.retry_after(email_key),
+        login_ip_failure_limiter.retry_after(ip_key),
+    )
+    if wait:
+        return {
+            "error": "Too many failed login attempts. "
+            f"Try again in {_wait_text(wait)}."
+        }
 
-    if not verify_password(user.password, existing_user["password"]):
+    existing_user = get_user_by_email(email)
+    if not existing_user or not verify_password(
+        user.password, existing_user["password"]
+    ):
+        login_email_failure_limiter.hit(email_key)
+        login_ip_failure_limiter.hit(ip_key)
         return {"error": "Invalid email or password."}
 
     token = create_access_token(
@@ -520,10 +561,7 @@ def request_otp(email: str) -> Dict[str, str]:
 def verify_reset_otp(email: str, otp: str) -> Dict[str, str]:
     email = email.strip()
 
-    if not get_user_by_email(email):
-        return {"error": "No active verification code. Request a new one."}
-
-    error_check = check_otp(email, otp)
+    error_check = _reset_otp_error(email, otp)
     if error_check:
         return {"error": error_check}
 
@@ -588,16 +626,13 @@ def verify_otp(email: str, otp: str) -> Dict[str, str]:
 def reset_password(email: str, otp: str, new_password: str) -> Dict[str, str]:
     email = email.strip()
 
-    if not get_user_by_email(email):
-        return {"error": "Invalid email."}
-
-    error_check = check_otp(email, otp)
+    error_check = _reset_otp_error(email, otp)
     if error_check:
         return {"error": error_check}
 
     token_version = update_user_password(email, hash_password(new_password))
     if token_version is None:
-        return {"error": "Invalid email."}
+        return {"error": RESET_OTP_ERROR}
 
     clear_otp(email)
 

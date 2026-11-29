@@ -1,6 +1,6 @@
 """Authentication routes and HTTP status mapping for service results."""
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
 from app.authentication.model.user import (
@@ -72,8 +72,9 @@ def register(user_data: UserRegister):
 
 
 @router.post("/login")
-def login(user: UserLogin):
-    return _auth_response(login_user(user))
+def login(user: UserLogin, request: Request):
+    client_ip = request.client.host if request.client else "unknown"
+    return _auth_response(login_user(user, client_ip))
 
 
 @router.post("/logout")
