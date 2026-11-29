@@ -141,6 +141,25 @@ def get_document(user_id: int, document_id: int) -> dict | None:
         connection.close()
 
 
+def document_fingerprint(user_id: int) -> str:
+    """Summarise the user's document state for cache invalidation."""
+    connection = _connect()
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT id, status, updated_at FROM documents "
+                "WHERE user_id = %s ORDER BY id",
+                (user_id,),
+            )
+            rows = [
+                (row["id"], row["status"], row["updated_at"].isoformat())
+                for row in cursor.fetchall()
+            ]
+        return json.dumps(rows, separators=(",", ":"))
+    finally:
+        connection.close()
+
+
 def delete_document(user_id: int, document_id: int) -> bool:
     connection = _connect()
     try:

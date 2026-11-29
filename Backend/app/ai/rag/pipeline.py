@@ -30,16 +30,33 @@ def answer(
     top_k: int | None = None,
     document_ids: list[int] | None = None,
 ) -> dict:
-    from . import retriever
+    from app.ai import response_cache
+
+    from . import retriever, vector_store
+
+    resolved_top_k = top_k or config.TOP_K
+    key = response_cache.make_key(
+        user_id,
+        "rag",
+        response_cache.normalize(query),
+        vector_store.document_fingerprint(user_id),
+        resolved_top_k,
+        sorted(document_ids) if document_ids else None,
+    )
+    cached = response_cache.get(key)
+    if cached is not None:
+        return cached
 
     chunks = retriever.retrieve(
         user_id,
         query,
-        top_k=top_k,
+        top_k=resolved_top_k,
         document_ids=document_ids,
     )
     if not chunks:
-        return {"reply": NO_ANSWER, "sources": []}
+        result = {"reply": NO_ANSWER, "sources": []}
+        response_cache.set(key, result)
+        return result
 
     context = build_context(chunks)
 
@@ -62,4 +79,6 @@ def answer(
         }
         for chunk in chunks
     ]
-    return {"reply": reply, "sources": sources}
+    result = {"reply": reply, "sources": sources}
+    response_cache.set(key, result)
+    return result

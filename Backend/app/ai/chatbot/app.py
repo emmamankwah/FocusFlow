@@ -11,6 +11,7 @@ The same routes are exposed two ways:
 from fastapi import APIRouter, Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.ai import response_cache
 from app.ai.rate_limit import ai_user_rate_limit
 from app.ai.planner import service as planner_service
 
@@ -37,11 +38,23 @@ def chat(
         # unavailable; the client-supplied context remains a safe fallback.
         pass
 
+    key = response_cache.make_key(
+        user_id,
+        "planner",
+        [message.model_dump() for message in request.messages],
+        response_cache.normalize(context or ""),
+    )
+    cached = response_cache.get(key)
+    if cached is not None:
+        return models.ChatResponse(reply=cached)
+
     reply = chat_service.get_reply(
         messages=request.messages,
         context=context,
         mode="planner",
     )
+    if reply:
+        response_cache.set(key, reply)
     return models.ChatResponse(reply=reply)
 
 
