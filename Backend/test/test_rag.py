@@ -5,6 +5,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from fastapi import HTTPException
+
 # Add Backend directory to sys.path
 backend_dir = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(backend_dir))
@@ -293,9 +295,10 @@ class DocumentUploadTests(unittest.TestCase):
         with mock.patch.object(
             rag_routes.ingest, "max_upload_bytes", return_value=4
         ):
-            result = rag_routes.upload_document(upload, title=None, user_id=1)
+            with self.assertRaises(HTTPException) as raised:
+                rag_routes.upload_document(upload, title=None, user_id=1)
 
-        self.assertIn("error", result)
+        self.assertEqual(raised.exception.status_code, 413)
 
     def test_passes_bounded_data_to_ingest(self):
         upload = SimpleNamespace(
@@ -317,6 +320,43 @@ class DocumentUploadTests(unittest.TestCase):
             1, "Small", "small.txt", "text/plain", b"1234"
         )
         self.assertEqual(result["id"], 1)
+
+
+class DocumentRouteErrorTests(unittest.TestCase):
+    def test_get_missing_document_returns_404(self):
+        with mock.patch.object(
+            rag_routes.vector_store, "get_document", return_value=None
+        ):
+            with self.assertRaises(HTTPException) as raised:
+                rag_routes.get_document(1, user_id=1)
+
+        self.assertEqual(raised.exception.status_code, 404)
+
+    def test_delete_missing_document_returns_404(self):
+        with mock.patch.object(
+            rag_routes.vector_store, "delete_document", return_value=False
+        ):
+            with self.assertRaises(HTTPException) as raised:
+                rag_routes.delete_document(1, user_id=1)
+
+        self.assertEqual(raised.exception.status_code, 404)
+
+    def test_empty_query_returns_400(self):
+        payload = rag_routes.RagQuery(query="   ")
+
+        with self.assertRaises(HTTPException) as raised:
+            rag_routes.rag_query(payload, user_id=1)
+
+        self.assertEqual(raised.exception.status_code, 400)
+
+    def test_database_failure_returns_503(self):
+        with mock.patch.object(
+            rag_routes.vector_store, "list_documents", side_effect=ConnectionError
+        ):
+            with self.assertRaises(HTTPException) as raised:
+                rag_routes.list_documents(user_id=1)
+
+        self.assertEqual(raised.exception.status_code, 503)
 
 
 if __name__ == "__main__":

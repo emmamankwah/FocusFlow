@@ -13,6 +13,7 @@ import pytest
 from unittest import mock
 from collections import defaultdict
 
+import app.ai.rate_limit as _ai_limits
 import app.authentication.service.auth_service.service_users as _svc
 
 _COOLDOWN_SECONDS = 45   # mirrors OTP_SEND_COOLDOWN_SECONDS
@@ -48,5 +49,6 @@ def bypass_rate_limiters():
         mock.patch.object(_svc, "otp_verify_limiter",          free_stub),
         mock.patch.object(_svc, "email_change_send_limiter",   cooldown_stub),
         mock.patch.object(_svc, "email_change_verify_limiter", free_stub),
+        mock.patch.object(_ai_limits, "ai_request_limiter",    free_stub),
     ):
         yield

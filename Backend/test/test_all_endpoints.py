@@ -1,12 +1,15 @@
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 backend_dir = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(backend_dir))
 
 from fastapi.testclient import TestClient
 from main import app
+
+import app.ai.rate_limit as _ai_limits
 
 
 class EndpointMatrixTests(unittest.TestCase):
@@ -48,6 +51,14 @@ class EndpointMatrixTests(unittest.TestCase):
         self.assertIn("tasks", data)
         self.assertEqual(len(data["tasks"]), 2)
         self.assertIn("scheduled_time", data["tasks"][0])
+
+    def test_planner_generate_rate_limited(self):
+        with mock.patch.object(_ai_limits, "ai_request_limiter") as limiter:
+            limiter.hit.return_value = 30.0
+            res = self.client.post("/ai/planner/generate", json={"tasks": []})
+
+        self.assertEqual(res.status_code, 429)
+        self.assertEqual(res.headers.get("Retry-After"), "30")
 
     # 3. Documents & RAG Security Checks (Unauthenticated requests must be rejected)
     def test_get_documents_requires_auth(self):

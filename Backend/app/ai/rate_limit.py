@@ -1,0 +1,52 @@
+"""Per-caller rate limiting for AI, RAG, and planner endpoints."""
+
+from __future__ import annotations
+
+import os
+
+from fastapi import Depends, HTTPException, Request
+
+from app.authentication.security.current_user import get_current_user_id
+from app.authentication.security.rate_limit import RedisSlidingWindowLimiter
+
+# Expensive model and embedding calls: allow a small burst, then throttle.
+AI_REQUEST_LIMIT = int(os.getenv("AI_RATE_LIMIT", "30"))
+AI_REQUEST_WINDOW_SECONDS = int(os.getenv("AI_RATE_WINDOW_SECONDS", "60"))
+
+ai_request_limiter = RedisSlidingWindowLimiter(
+    "ai-requests",
+    ((AI_REQUEST_LIMIT, AI_REQUEST_WINDOW_SECONDS),),
+)
+
+
+def _wait_text(seconds: float) -> str:
+    whole = max(1, int(seconds + 0.999))
+    if whole < 60:
+        return f"{whole} second{'s' if whole != 1 else ''}"
+    minutes = (whole + 59) // 60
+    return f"{minutes} minute{'s' if minutes != 1 else ''}"
+
+
+def _enforce(identity: str) -> None:
+    wait = ai_request_limiter.hit(identity)
+    if wait <= 0:
+        return
+
+    retry_after = max(1, int(wait + 0.999))
+    raise HTTPException(
+        status_code=429,
+        detail=f"Too many AI requests. Try again in {_wait_text(wait)}.",
+        headers={"Retry-After": str(retry_after)},
+    )
+
+
+def ai_user_rate_limit(user_id: int = Depends(get_current_user_id)) -> int:
+    """Authenticate the caller and enforce the shared AI request budget."""
+    _enforce(f"user:{user_id}")
+    return user_id
+
+
+def ai_client_rate_limit(request: Request) -> None:
+    """Rate-limit an unauthenticated AI route by client address."""
+    host = request.client.host if request.client else "unknown"
+    _enforce(f"ip:{host}")
