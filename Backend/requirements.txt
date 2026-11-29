@@ -19,3 +19,4 @@ pytesseract
 Pillow
 pgvector
 tzdata
+pytest

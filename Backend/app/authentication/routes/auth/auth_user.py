@@ -1,5 +1,7 @@
 """Authentication routes and HTTP status mapping for service results."""
 
+import re
+
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
@@ -36,6 +38,21 @@ from app.authentication.service.auth_service.service_users import (
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
+_RETRY_AFTER_RE = re.compile(r"(\d+)\s+(second|minute)", re.IGNORECASE)
+
+
+def _retry_after_seconds(message: str, result: dict) -> int | None:
+    value = result.get("retryAfter")
+    if value is not None:
+        return int(value)
+
+    match = _RETRY_AFTER_RE.search(message)
+    if not match:
+        return None
+    amount = int(match.group(1))
+    return amount * 60 if match.group(2).lower().startswith("minute") else amount
+
+
 def _auth_response(result: dict):
     """Keep service error bodies stable while returning an appropriate status."""
     error = result.get("error")
@@ -63,7 +80,14 @@ def _auth_response(result: dict):
     else:
         status_code = 400
 
-    return JSONResponse(status_code=status_code, content=result)
+    headers: dict[str, str] = {}
+    if status_code == 429:
+        retry_after = _retry_after_seconds(message, result)
+        if retry_after is not None:
+            headers["Retry-After"] = str(retry_after)
+
+    body = {key: value for key, value in result.items() if key != "retryAfter"}
+    return JSONResponse(status_code=status_code, content=body, headers=headers)
 
 
 @router.post("/register")

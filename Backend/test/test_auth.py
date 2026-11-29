@@ -264,6 +264,37 @@ class AuthFlowTests(unittest.TestCase):
             401,
         )
 
+    def test_logout_revokes_all_devices_without_affecting_other_users(self):
+        email, _ = self._verified_user()
+        other_email, _ = self._verified_user()
+        first_headers = self._headers(self._login(email)["access_token"])
+        second_headers = self._headers(self._login(email)["access_token"])
+        other_headers = self._headers(self._login(other_email)["access_token"])
+
+        for headers in (first_headers, second_headers, other_headers):
+            self.assertEqual(
+                self.client.get("/auth/profile", headers=headers).status_code,
+                200,
+            )
+
+        self.assertEqual(
+            self.client.post("/auth/logout", headers=first_headers).status_code,
+            200,
+        )
+
+        self.assertEqual(
+            self.client.get("/auth/profile", headers=first_headers).status_code,
+            401,
+        )
+        self.assertEqual(
+            self.client.get("/auth/profile", headers=second_headers).status_code,
+            401,
+        )
+        self.assertEqual(
+            self.client.get("/auth/profile", headers=other_headers).status_code,
+            200,
+        )
+
     def test_profile_rejects_email_field(self):
         email, username = self._verified_user()
         token = self._login(email)["access_token"]
