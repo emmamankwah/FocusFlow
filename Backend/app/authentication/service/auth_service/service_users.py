@@ -36,6 +36,7 @@ from app.authentication.repository.authentication.user_repo import (
     increment_attempts,
     increment_email_change_attempts,
     move_pending_user_to_users,
+    revoke_user_sessions,
     save_otp,
     save_pending_email_change,
     save_pending_user,
@@ -267,6 +268,13 @@ def login_user(user: UserLogin) -> Dict[str, str]:
         "access_token": token,
         "token_type": "bearer",
     }
+
+
+def logout_user(user_id: int) -> Dict[str, str]:
+    token_version = revoke_user_sessions(user_id)
+    if token_version is None:
+        return {"error": "User not found."}
+    return {"message": "Logged out."}
 
 
 def get_profile(user_id: int) -> Dict[str, object]:

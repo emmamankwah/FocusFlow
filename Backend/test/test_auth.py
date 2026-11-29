@@ -245,6 +245,25 @@ class AuthFlowTests(unittest.TestCase):
         self.assertIn("error", self._login(email, PASSWORD))
         self.assertIn("access_token", self._login(email, NEW_PASSWORD))
 
+    def test_logout_revokes_existing_tokens(self):
+        email, _ = self._verified_user()
+        token = self._login(email)["access_token"]
+        headers = self._headers(token)
+
+        self.assertEqual(
+            self.client.get("/auth/profile", headers=headers).status_code,
+            200,
+        )
+
+        logout = self.client.post("/auth/logout", headers=headers)
+        self.assertEqual(logout.status_code, 200)
+        self.assertEqual(logout.json()["message"], "Logged out.")
+
+        self.assertEqual(
+            self.client.get("/auth/profile", headers=headers).status_code,
+            401,
+        )
+
     def test_profile_rejects_email_field(self):
         email, username = self._verified_user()
         token = self._login(email)["access_token"]

@@ -90,6 +90,10 @@ class EndpointMatrixTests(unittest.TestCase):
         res = self.client.get("/auth/profile")
         self.assertEqual(res.status_code, 401)
 
+    def test_auth_logout_requires_auth(self):
+        res = self.client.post("/auth/logout")
+        self.assertEqual(res.status_code, 401)
+
     def test_auth_update_profile_requires_auth(self):
         res = self.client.put("/auth/profile", json={"username": "newname"})
         self.assertEqual(res.status_code, 401)

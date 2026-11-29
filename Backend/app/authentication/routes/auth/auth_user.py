@@ -21,6 +21,7 @@ from app.authentication.service.auth_service.service_users import (
     change_password as change_password_user,
     get_profile as get_profile_user,
     login_user,
+    logout_user,
     register_user,
     request_email_change as request_email_change_user,
     request_otp,
@@ -73,6 +74,11 @@ def register(user_data: UserRegister):
 @router.post("/login")
 def login(user: UserLogin):
     return _auth_response(login_user(user))
+
+
+@router.post("/logout")
+def logout(user_id: int = Depends(get_current_user_id)):
+    return _auth_response(logout_user(user_id))
 
 
 @router.post("/verify-otp")
