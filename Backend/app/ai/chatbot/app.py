@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.ai.rate_limit import ai_user_rate_limit
+from app.ai.planner import service as planner_service
 
 from . import chat_service, models
 
@@ -26,11 +27,19 @@ def health() -> dict:
 @router.post("/chat")
 def chat(
     request: models.ChatRequest,
-    _user_id: int = Depends(ai_user_rate_limit),
+    user_id: int = Depends(ai_user_rate_limit),
 ) -> models.ChatResponse:
+    context = request.context
+    try:
+        context = planner_service.build_context(user_id) or context
+    except Exception:
+        # The assistant still answers without grounding when the database is
+        # unavailable; the client-supplied context remains a safe fallback.
+        pass
+
     reply = chat_service.get_reply(
         messages=request.messages,
-        context=request.context,
+        context=context,
         mode="planner",
     )
     return models.ChatResponse(reply=reply)

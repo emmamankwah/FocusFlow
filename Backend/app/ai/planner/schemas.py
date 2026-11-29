@@ -1,17 +1,236 @@
-from pydantic import BaseModel, Field
-from typing import List, Optional
+"""Request and response models for the planner domain."""
 
-class TaskItem(BaseModel):
-    id: int = Field(..., description="Task identifier")
-    title: str = Field(..., description="Task title")
-    deadline: Optional[str] = Field(None, description="ISO‑8601 deadline timestamp")
-    priority: Optional[int] = Field(None, description="Optional priority level")
-    scheduled_time: Optional[str] = Field(None, description="Planned execution time (ISO‑8601)")
+from __future__ import annotations
 
-class PlannerInput(BaseModel):
-    tasks: List[TaskItem]
-    user_id: Optional[int] = None
+from datetime import datetime, time
+from typing import Literal
 
-class PlannerOutput(BaseModel):
-    tasks: List[TaskItem]
-    message: str
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    model_validator,
+)
+from pydantic.alias_generators import to_camel
+
+TaskStatus = Literal["open", "scheduled", "in_progress", "done", "archived"]
+BlockKind = Literal["focus", "break", "rest"]
+BlockStatus = Literal["planned", "completed", "skipped"]
+BlockSource = Literal["auto", "manual"]
+Recurrence = Literal["none", "weekly"]
+Outcome = Literal["completed", "partial", "skipped"]
+
+
+class ApiModel(BaseModel):
+    model_config = ConfigDict(
+        alias_generator=to_camel,
+        populate_by_name=True,
+        extra="forbid",
+    )
+
+
+class TaskIn(ApiModel):
+    title: str = Field(min_length=1, max_length=200)
+    course: str | None = Field(default=None, max_length=120)
+    due_at: AwareDatetime | None = None
+    estimated_minutes: int = Field(default=60, ge=5, le=1440)
+    priority: int = Field(default=3, ge=1, le=5)
+
+
+class TaskUpdate(ApiModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    course: str | None = Field(default=None, max_length=120)
+    due_at: AwareDatetime | None = None
+    estimated_minutes: int | None = Field(default=None, ge=5, le=1440)
+    priority: int | None = Field(default=None, ge=1, le=5)
+    status: TaskStatus | None = None
+
+
+class TaskOut(ApiModel):
+    id: int
+    title: str
+    course: str | None = None
+    due_at: datetime | None = None
+    estimated_minutes: int
+    remaining_minutes: int
+    priority: int
+    status: TaskStatus
+    created_at: datetime
+    updated_at: datetime
+
+
+class AvailabilityWindowIn(ApiModel):
+    weekday: int = Field(ge=0, le=6)
+    start_time: time
+    end_time: time
+
+    @model_validator(mode="after")
+    def _check_order(self):
+        if self.end_time <= self.start_time:
+            raise ValueError("endTime must be after startTime.")
+        return self
+
+
+class AvailabilityWindowOut(ApiModel):
+    id: int | None = None
+    weekday: int
+    start_time: time
+    end_time: time
+
+
+class AvailabilityIn(ApiModel):
+    windows: list[AvailabilityWindowIn]
+
+
+class AvailabilityOut(ApiModel):
+    windows: list[AvailabilityWindowOut]
+
+
+class TaskListOut(ApiModel):
+    tasks: list[TaskOut]
+
+
+class FixedEventIn(ApiModel):
+    title: str = Field(min_length=1, max_length=200)
+    recurrence: Recurrence = "none"
+    start_at: AwareDatetime | None = None
+    end_at: AwareDatetime | None = None
+    weekday: int | None = Field(default=None, ge=0, le=6)
+    start_time: time | None = None
+    end_time: time | None = None
+
+    @model_validator(mode="after")
+    def _check_shape(self):
+        if self.recurrence == "none":
+            if self.start_at is None or self.end_at is None:
+                raise ValueError("One-off events need startAt and endAt.")
+            if self.end_at <= self.start_at:
+                raise ValueError("endAt must be after startAt.")
+        else:
+            if self.weekday is None or self.start_time is None or self.end_time is None:
+                raise ValueError("Weekly events need weekday, startTime and endTime.")
+            if self.end_time <= self.start_time:
+                raise ValueError("endTime must be after startTime.")
+        return self
+
+
+class FixedEventOut(ApiModel):
+    id: int
+    title: str
+    recurrence: Recurrence
+    start_at: datetime | None = None
+    end_at: datetime | None = None
+    weekday: int | None = None
+    start_time: time | None = None
+    end_time: time | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class FixedEventListOut(ApiModel):
+    events: list[FixedEventOut]
+
+
+class PlannerSettingsIn(ApiModel):
+    timezone: str = Field(default="UTC", min_length=1, max_length=64)
+    horizon_days: int = Field(default=14, ge=1, le=60)
+    max_block_minutes: int = Field(default=90, ge=15, le=240)
+    min_block_minutes: int = Field(default=25, ge=5, le=120)
+    break_minutes: int = Field(default=10, ge=0, le=60)
+    daily_goal_minutes: int = Field(default=240, ge=0, le=1440)
+    weekly_goal_minutes: int = Field(default=1500, ge=0, le=10080)
+
+    @model_validator(mode="after")
+    def _check_blocks(self):
+        if self.max_block_minutes < self.min_block_minutes:
+            raise ValueError("maxBlockMinutes must be >= minBlockMinutes.")
+        return self
+
+
+class PlannerSettingsOut(PlannerSettingsIn):
+    pass
+
+
+class ScheduleBlockOut(ApiModel):
+    id: int | None = None
+    task_id: int | None = None
+    title: str
+    start_at: datetime
+    end_at: datetime
+    kind: BlockKind
+    status: BlockStatus
+    locked: bool
+    source: BlockSource
+    reason: str | None = None
+
+
+class ScheduleBlockCreate(ApiModel):
+    title: str = Field(min_length=1, max_length=200)
+    start_at: AwareDatetime
+    end_at: AwareDatetime
+    kind: BlockKind = "focus"
+    task_id: int | None = None
+
+    @model_validator(mode="after")
+    def _check_order(self):
+        if self.end_at <= self.start_at:
+            raise ValueError("endAt must be after startAt.")
+        return self
+
+
+class ScheduleBlockUpdate(ApiModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    start_at: AwareDatetime | None = None
+    end_at: AwareDatetime | None = None
+    kind: BlockKind | None = None
+
+
+class UnscheduledTaskOut(ApiModel):
+    task_id: int
+    title: str
+    remaining_minutes: int
+    reason: str
+    risk: int = Field(ge=0, le=100)
+
+
+class TaskRiskOut(ApiModel):
+    task_id: int
+    title: str
+    due_at: datetime | None = None
+    risk: int = Field(ge=0, le=100)
+    reason: str
+    scheduled_minutes: int
+    remaining_minutes: int
+
+
+class PlanOut(ApiModel):
+    blocks: list[ScheduleBlockOut]
+    unscheduled: list[UnscheduledTaskOut]
+    risks: list[TaskRiskOut]
+    generated_at: datetime
+
+
+class ScheduleOut(ApiModel):
+    blocks: list[ScheduleBlockOut]
+
+
+class ProgressDayOut(ApiModel):
+    date: str
+    hours: float
+
+
+class ProgressOut(ApiModel):
+    days: list[ProgressDayOut]
+    total_hours: float
+    average_hours: float
+
+
+class CompleteTaskIn(ApiModel):
+    minutes: int | None = Field(default=None, ge=0, le=1440)
+    outcome: Outcome = "completed"
+
+
+class CompleteBlockIn(ApiModel):
+    minutes: int | None = Field(default=None, ge=0, le=1440)
+    outcome: Outcome = "completed"
