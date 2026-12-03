@@ -1,7 +1,12 @@
 const BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '')
 
+export const TOKEN_KEY = 'token'
+export const SESSION_USER_KEY = 'focusflow-session-user'
+export const PENDING_EMAIL_KEY = 'focusflow-pending-email'
+export const RESET_EMAIL_KEY = 'focusflow-reset-email'
+
 export function getToken() {
-  return sessionStorage.getItem('token')
+  return sessionStorage.getItem(TOKEN_KEY)
 }
 
 const unauthorizedListeners = new Set()
@@ -23,14 +28,29 @@ function notifyUnauthorized() {
 
 export function setToken(token) {
   // Remove tokens saved by older versions that supported persistent login.
-  localStorage.removeItem('token')
-  sessionStorage.removeItem('token')
+  localStorage.removeItem(TOKEN_KEY)
+  sessionStorage.removeItem(TOKEN_KEY)
   if (!token) return
-  sessionStorage.setItem('token', token)
+  sessionStorage.setItem(TOKEN_KEY, token)
+}
+
+export function clearAuthenticatedSession() {
+  setToken(null)
+  for (const storage of [localStorage, sessionStorage]) {
+    storage.removeItem(SESSION_USER_KEY)
+  }
+}
+
+export function clearAllAuthState() {
+  clearAuthenticatedSession()
+  for (const storage of [localStorage, sessionStorage]) {
+    storage.removeItem(PENDING_EMAIL_KEY)
+    storage.removeItem(RESET_EMAIL_KEY)
+  }
 }
 
 // Clear legacy persisted credentials as soon as the API module is loaded.
-localStorage.removeItem('token')
+localStorage.removeItem(TOKEN_KEY)
 
 function firstMessage(value) {
   return typeof value === 'string' && value.trim() ? value : null
@@ -98,8 +118,8 @@ export async function api(path, { method = 'GET', body, headers = {}, signal } =
       : null
 
   if (!res.ok || bodyError) {
-    if (res.status === 401 && getToken()) {
-      setToken(null)
+    if (res.status === 401) {
+      clearAuthenticatedSession()
       notifyUnauthorized()
     }
 

@@ -1,8 +1,14 @@
-import { apiGet, apiPost, getToken, setToken } from '@/lib/api'
-
-const SESSION_USER_KEY = 'focusflow-session-user'
-const PENDING_EMAIL_KEY = 'focusflow-pending-email'
-const RESET_EMAIL_KEY = 'focusflow-reset-email'
+import {
+  PENDING_EMAIL_KEY,
+  RESET_EMAIL_KEY,
+  SESSION_USER_KEY,
+  apiGet,
+  apiPost,
+  clearAllAuthState,
+  clearAuthenticatedSession,
+  getToken,
+  setToken,
+} from '@/lib/api'
 
 // Remove profile data persisted by older versions. Authenticated state belongs
 // to this tab and is discarded automatically when the tab closes.
@@ -52,7 +58,7 @@ export async function login({ email, password }) {
     sessionStorage.setItem(SESSION_USER_KEY, JSON.stringify(user))
     return user
   } catch (error) {
-    logout()
+    clearSession()
     throw error
   }
 }
@@ -84,10 +90,18 @@ export async function resetPassword({ email, otp, password }) {
   return result
 }
 
-export function logout() {
-  setToken(null)
-  localStorage.removeItem(SESSION_USER_KEY)
-  sessionStorage.removeItem(SESSION_USER_KEY)
+export function clearSession() {
+  clearAllAuthState()
+}
+
+export async function logout() {
+  try {
+    if (getToken()) await apiPost('/auth/logout')
+  } catch {
+    // Best effort: clear local state even if the server call fails.
+  } finally {
+    clearSession()
+  }
 }
 
 export async function validateSession() {
@@ -97,7 +111,7 @@ export async function validateSession() {
     sessionStorage.setItem(SESSION_USER_KEY, JSON.stringify(user))
     return true
   } catch {
-    logout()
+    clearAuthenticatedSession()
     return false
   }
 }

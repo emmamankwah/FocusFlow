@@ -3,20 +3,15 @@ import { Link } from 'react-router-dom'
 import usePageTitle from '@/lib/usePageTitle'
 import '../Dashboard/dashboard.css'
 import {
-  FOCUS_GOAL_HOURS,
-  baseTasks,
   fmtLongDate,
-  getChartData,
-  getRisks,
-  greeting,
   loadBoard,
-  makeNotes,
-  makeSuggestions,
   saveBoard,
   userFirstName,
   userFullName,
   userInitials,
 } from '../Dashboard/data.js'
+import { usePlanner } from '@/lib/usePlanner'
+import { blocksForDay, toNotes, toRisks, toScheduleTasks } from '../Dashboard/plannerView.js'
 import { buildPlannerContext, sendPlannerMessage } from '@/lib/ai'
 import { getSessionUser } from '@/lib/authApi'
 import { useTheme } from '@/lib/theme'
@@ -156,6 +151,7 @@ export default function AiPlanner() {
   const user = useMemo(() => getSessionUser(), [])
   const [theme, setTheme] = useTheme()
   const [board, setBoard] = useState(() => loadBoard(today))
+  const planner = usePlanner()
   const [active, setActive] = useState('ai-top')
   const [navOpen, setNavOpen] = useState(false)
   const [toast, setToast] = useState('')
@@ -170,15 +166,24 @@ export default function AiPlanner() {
   const chatTimer = useRef(null)
   const chatLogRef = useRef(null)
 
-  const suggestions = useMemo(() => makeSuggestions(today), [today])
-  const notes = useMemo(() => makeNotes(today), [today])
-  const risks = useMemo(() => getRisks(today, board.sugs), [today, board.sugs])
-
+  const plannerPlan = planner.plan
+  const risks = useMemo(() => toRisks(plannerPlan), [plannerPlan])
+  const notes = useMemo(() => toNotes(plannerPlan, risks), [plannerPlan, risks])
   const allTasks = useMemo(
-    () => [...baseTasks, ...board.custom].sort((a, b) => a.t.localeCompare(b.t)),
-    [board.custom],
+    () => toScheduleTasks(blocksForDay(planner.blocks, today)),
+    [planner.blocks, today],
   )
-  const score = board.sugs.s2 === 'done' ? 33 : 41
+  const maxRisk = risks.reduce((value, risk) => Math.max(value, risk.p), 0)
+  const score = Math.max(
+    0,
+    Math.min(
+      100,
+      Math.round(
+        maxRisk * 0.55 +
+          Math.min(45, (plannerPlan.unscheduled?.length || 0) * 10),
+      ),
+    ),
+  )
   const unread = notes.filter((note) => !board.read[note.id]).length
 
   const showToast = useCallback((message) => {
@@ -211,8 +216,8 @@ export default function AiPlanner() {
       const context = buildPlannerContext({
         dateLabel: fmtLongDate(today),
         score,
-        restPlanned: board.sugs.s2 === 'done',
-        pendingTasks: allTasks.filter((task) => !board.done[task.id]),
+        restPlanned: false,
+        pendingTasks: allTasks.filter((task) => task.status !== 'completed'),
         risks,
       })
 
@@ -232,7 +237,7 @@ export default function AiPlanner() {
         setChatPending(false)
       }
     },
-    [allTasks, board.done, board.sugs.s2, chat, chatPending, risks, score, today],
+    [allTasks, chat, chatPending, risks, score, today],
   )
 
   function handleSend(event) {

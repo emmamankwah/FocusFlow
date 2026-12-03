@@ -7,14 +7,9 @@ import { useTheme } from '@/lib/theme'
 import './dashboard.css'
 import {
   FOCUS_GOAL_HOURS,
-  baseTasks,
   fmtLongDate,
-  getChartData,
-  getRisks,
   greeting,
   loadBoard,
-  makeNotes,
-  makeSuggestions,
   navGroups,
   riskStyles,
   saveBoard,
@@ -23,6 +18,18 @@ import {
   userFullName,
   userInitials,
 } from './data.js'
+import { usePlanner } from '@/lib/usePlanner'
+import {
+  blocksForDay,
+  doneMap,
+  toChart,
+  toNotes,
+  toRisks,
+  toScheduleTasks,
+  toSuggestions,
+  toWorkQueue,
+  todayFocusMinutes,
+} from './plannerView.js'
 import {
   BellIcon,
   BrandMark,
@@ -173,7 +180,7 @@ function StatStrip({ focusHours, focusPct, doneCount, totalCount, planPct, produ
   )
 }
 
-function WorkInboxSection({ queue, tasks, onPost, onSchedule, onRemove }) {
+function WorkInboxSection({ queue, onPost, onSchedule, onRemove }) {
   const [form, setForm] = useState({ title: '', course: '', due: '', est: '90', notes: '', type: 'focus' })
   const [error, setError] = useState('')
   const [open, setOpen] = useState(false)
@@ -201,17 +208,8 @@ function WorkInboxSection({ queue, tasks, onPost, onSchedule, onRemove }) {
     setError('')
   }
 
-  const existingTimes = tasks.map((t) => t.t)
   const incoming = (queue || []).filter((i) => i.status !== 'scheduled')
   const scheduled = (queue || []).filter((i) => i.status === 'scheduled')
-
-  function suggestTime(times) {
-    const slots = ['16:00', '17:00', '18:00', '19:00', '20:00', '14:00', '15:00']
-    for (const s of slots) {
-      if (!times.includes(s)) return s
-    }
-    return '18:00'
-  }
 
   return (
     <Panel
@@ -327,7 +325,6 @@ function WorkInboxSection({ queue, tasks, onPost, onSchedule, onRemove }) {
           </p>
         )}
         {incoming.map((item) => {
-          const time = suggestTime(existingTimes)
           return (
             <div
               key={item.id}
@@ -351,8 +348,8 @@ function WorkInboxSection({ queue, tasks, onPost, onSchedule, onRemove }) {
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <button type="button" onClick={() => onSchedule(item.id, time)} className={cx(BTN, 'ff-btn')}>
-                  Schedule for {time}
+                <button type="button" onClick={() => onSchedule(item.id)} className={cx(BTN, 'ff-btn')}>
+                  Schedule
                 </button>
                 <button type="button" onClick={() => onRemove(item.id)} className={cx(BTN_QUIET, 'ff-btn')}>
                   Remove
@@ -596,6 +593,7 @@ export default function Dashboard() {
   const user = useMemo(() => getSessionUser(), [])
   const [theme, setTheme] = useTheme()
   const [board, setBoard] = useState(() => loadBoard(today))
+  const planner = usePlanner()
   const [active, setActive] = useState('sec-focus')
   const [navOpen, setNavOpen] = useState(false)
   const [toast, setToast] = useState('')
@@ -621,36 +619,78 @@ export default function Dashboard() {
   const [chatPending, setChatPending] = useState(false)
   const chatLogRef = useRef(null)
 
-  const suggestions = useMemo(() => makeSuggestions(today), [today])
-  const notes = useMemo(() => makeNotes(today), [today])
-  const risks = useMemo(() => getRisks(today, board.sugs), [today, board.sugs])
-  const chart = useMemo(() => getChartData(today), [today])
+  const {
+    blocks: plannerBlocks,
+    tasks: plannerTasks,
+    plan: plannerPlan,
+    progress: plannerProgress,
+    error: plannerError,
+    createTask,
+    deleteTask,
+    completeBlock,
+    deleteBlock,
+    generate,
+  } = planner
 
-  const allTasks = useMemo(
-    () =>
-      [...baseTasks, ...board.custom].sort((a, b) => a.t.localeCompare(b.t)),
-    [board.custom],
+  const risks = useMemo(() => toRisks(plannerPlan), [plannerPlan])
+  const suggestions = useMemo(
+    () => toSuggestions(plannerPlan, risks),
+    [plannerPlan, risks],
   )
-  const nextTask = allTasks.find((task) => !board.done[task.id]) ?? null
+  const notes = useMemo(() => toNotes(plannerPlan, risks), [plannerPlan, risks])
+  const chart = useMemo(
+    () => toChart(plannerProgress, today),
+    [plannerProgress, today],
+  )
+  const todayBlocks = useMemo(
+    () => blocksForDay(plannerBlocks, today),
+    [plannerBlocks, today],
+  )
+  const allTasks = useMemo(
+    () => toScheduleTasks(todayBlocks),
+    [todayBlocks],
+  )
+  const done = useMemo(() => doneMap(allTasks), [allTasks])
+  const workQueue = useMemo(
+    () => toWorkQueue(plannerTasks, plannerBlocks),
+    [plannerTasks, plannerBlocks],
+  )
+
+  const nextTask = allTasks.find((task) => task.status !== 'completed') ?? null
   const heroTask =
-    allTasks.find((task) => task.type === 'focus' && !board.done[task.id]) ?? null
-  const doneCount = allTasks.filter((task) => board.done[task.id]).length
-  const focusMinutes =
-    board.extraMin +
-    allTasks
-      .filter((task) => task.type === 'focus' && board.done[task.id] && !board.timed[task.id])
-      .reduce((sum, task) => sum + task.dur, 0)
+    allTasks.find(
+      (task) => task.type === 'focus' && task.status !== 'completed',
+    ) ?? null
+  const doneCount = allTasks.filter((task) => task.status === 'completed').length
+  const focusMinutes = todayFocusMinutes(plannerBlocks, today)
   const focusHours = focusMinutes / 60
   const focusPct = Math.min(100, (focusMinutes / (FOCUS_GOAL_HOURS * 60)) * 100)
   const planPct = allTasks.length ? (doneCount / allTasks.length) * 100 : 0
-  const score = board.sugs.s2 === 'done' ? 33 : 41
+  const maxRisk = risks.reduce((value, risk) => Math.max(value, risk.p), 0)
+  const score = Math.max(
+    0,
+    Math.min(
+      100,
+      Math.round(
+        maxRisk * 0.55 +
+          Math.min(45, (plannerPlan.unscheduled?.length || 0) * 10),
+      ),
+    ),
+  )
   const productivity = Math.max(
     0,
     Math.min(100, Math.round(focusPct * 0.6 + (100 - score) * 0.4)),
   )
   const unread = notes.filter((note) => !board.read[note.id]).length
   const chartTotal = chart.reduce((sum, day) => sum + day.hours, 0)
-  const chartAverage = chartTotal / chart.length
+  const chartAverage = chartTotal / (chart.length || 1)
+  const topRisk = risks[0] ?? {
+    off: 0,
+    level: 'low',
+    label: 'No deadline',
+    n: '—',
+    p: 0,
+  }
 
   const showToast = useCallback((message) => {
     setToast(message)
@@ -722,24 +762,22 @@ export default function Dashboard() {
   }, [])
 
   const completeSession = useCallback(() => {
-    const taskId = sessionTaskRef.current
-    const task = allTasks.find((item) => item.id === taskId)
-    setBoard((prev) => {
-      const next = { ...prev, extraMin: prev.extraMin + durationMin }
-      if (task) {
-        next.timed = { ...prev.timed, [task.id]: true }
-        if (durationMin >= task.dur) {
-          next.done = { ...prev.done, [task.id]: true }
-        }
-      }
-      return next
-    })
+    const task =
+      allTasks.find((item) => item.id === sessionTaskRef.current) ?? heroTask
+    if (task?.blockId) {
+      completeBlock({ id: task.blockId, body: { minutes: durationMin } })
+        .then(() => showToast('Session complete. Take a 5 minute break.'))
+        .catch((error) =>
+          showToast(error.message || 'Could not save the session.'),
+        )
+    } else {
+      showToast('Session complete. Take a 5 minute break.')
+    }
     setRunning(false)
     setRemainSec(0)
     remainRef.current = 0
     sessionTaskRef.current = null
-    showToast('Session complete. Take a 5 minute break.')
-  }, [allTasks, durationMin, showToast])
+  }, [allTasks, completeBlock, durationMin, heroTask, showToast])
 
   useEffect(() => {
     if (!running) return undefined
@@ -785,29 +823,29 @@ export default function Dashboard() {
   }
 
   function handleToggle(taskId) {
-    setBoard((prev) => ({
-      ...prev,
-      done: { ...prev.done, [taskId]: !prev.done[taskId] },
-    }))
+    const task = allTasks.find((item) => item.id === taskId)
+    if (!task) return
+    if (task.status === 'completed') {
+      showToast('This block is already complete.')
+      return
+    }
+    if (!task.blockId) return
+    completeBlock({ id: task.blockId })
+      .then(() => showToast('Block marked done.'))
+      .catch((error) => showToast(error.message || 'Could not update the block.'))
   }
 
   function handleRemove(taskId) {
-    setBoard((prev) => {
-      const done = { ...prev.done }
-      const timed = { ...prev.timed }
-      const sugs = { ...prev.sugs }
-      delete done[taskId]
-      delete timed[taskId]
-      if (taskId.startsWith('sugg-')) delete sugs[taskId.slice(5)]
-      return {
-        ...prev,
-        custom: prev.custom.filter((task) => task.id !== taskId),
-        done,
-        timed,
-        sugs,
-      }
-    })
-    showToast('Task removed from today’s plan.')
+    const task = allTasks.find((item) => item.id === taskId)
+    if (!task) return
+    const action = task.blockId
+      ? deleteBlock({ id: task.blockId })
+      : task.taskId
+        ? deleteTask({ id: task.taskId })
+        : Promise.resolve()
+    action
+      .then(() => showToast('Task removed from your plan.'))
+      .catch((error) => showToast(error.message || 'Could not remove the task.'))
   }
 
   function handleAdd(event) {
@@ -818,25 +856,19 @@ export default function Dashboard() {
       titleRef.current?.focus()
       return
     }
-    if (!form.time) {
-      setFormError('Choose a start time.')
-      return
-    }
 
-    const createdTask = {
-      id: `c${Date.now()}`,
-      t: form.time,
-      dur: Number(form.duration),
+    createTask({
       title,
-      meta: 'Added by you',
-      type: form.type,
-      custom: true,
-    }
-    setBoard((prev) => ({ ...prev, custom: [...prev.custom, createdTask] }))
-    setForm((prev) => ({ ...prev, title: '' }))
-    setFormError('')
-    showToast('Task added to today’s plan.')
-    titleRef.current?.focus()
+      estimatedMinutes: Number(form.duration) || 45,
+      priority: 3,
+    })
+      .then(() => {
+        setForm((prev) => ({ ...prev, title: '' }))
+        setFormError('')
+        showToast('Task added. FocusFlow scheduled it.')
+        titleRef.current?.focus()
+      })
+      .catch((error) => setFormError(error.message))
   }
 
   function handleFormChange(field, value) {
@@ -852,16 +884,15 @@ export default function Dashboard() {
 
   function handleSuggestion(id, decision) {
     const item = suggestions.find((suggestion) => suggestion.id === id)
-    setBoard((prev) => {
-      const next = { ...prev, sugs: { ...prev.sugs, [id]: decision } }
-      if (decision === 'done' && item?.block) {
-        const taskId = `sugg-${id}`
-        if (!prev.custom.some((task) => task.id === taskId)) {
-          next.custom = [...prev.custom, { id: taskId, ...item.block, custom: true }]
-        }
-      }
-      return next
-    })
+    setBoard((prev) => ({ ...prev, sugs: { ...prev.sugs, [id]: decision } }))
+    if (decision === 'done' && item?.action === 'generate') {
+      generate()
+        .then(() => showToast(item.ok || 'Plan regenerated.'))
+        .catch((error) =>
+          showToast(error.message || 'Could not re-plan right now.'),
+        )
+      return
+    }
     showToast(
       decision === 'done'
         ? item?.ok || 'Added to your plan.'
@@ -892,8 +923,8 @@ export default function Dashboard() {
       const context = buildPlannerContext({
         dateLabel: fmtLongDate(today),
         score,
-        restPlanned: board.sugs.s2 === 'done',
-        pendingTasks: allTasks.filter((task) => !board.done[task.id]),
+        restPlanned: false,
+        pendingTasks: allTasks.filter((task) => task.status !== 'completed'),
         risks,
       })
 
@@ -913,7 +944,7 @@ export default function Dashboard() {
         setChatPending(false)
       }
     },
-    [allTasks, board.done, board.sugs.s2, chat, chatPending, risks, score, today],
+    [allTasks, chat, chatPending, risks, score, today],
   )
 
   function handleSend(event) {
@@ -938,44 +969,37 @@ export default function Dashboard() {
   }
 
   function handlePostWork(data) {
-    const item = {
-      id: `w${Date.now()}`,
-      title: data.title,
-      course: (data.course || '').trim(),
-      due: data.due || '',
-      est: Number(data.est) || 90,
-      notes: (data.notes || '').trim(),
-      type: data.type || 'focus',
-      status: 'inbox',
-      createdAt: new Date().toISOString(),
-    }
-    setBoard((prev) => ({ ...prev, workQueue: [item, ...(prev.workQueue || [])] }))
-    showToast('Work posted to inbox.')
+    const course = (data.course || '').trim()
+    const title = course ? `${course}: ${data.title}` : data.title
+    const dueAt = data.due
+      ? new Date(`${data.due}T23:59:00`).toISOString()
+      : null
+
+    createTask({
+      title,
+      course: course || null,
+      dueAt,
+      estimatedMinutes: Number(data.est) || 90,
+      priority: 3,
+    })
+      .then(() => showToast('Work posted. FocusFlow suggested a slot.'))
+      .catch((error) =>
+        showToast(error.message || 'Could not post the work.'),
+      )
   }
 
-  function handleScheduleWork(id, time) {
-    setBoard((prev) => {
-      const item = (prev.workQueue || []).find((w) => w.id === id)
-      if (!item) return prev
-      const createdTask = {
-        id: `c${Date.now()}`,
-        t: time,
-        dur: item.est,
-        title: item.course ? `${item.course}: ${item.title}` : item.title,
-        meta: item.due ? `Due ${item.due}${item.notes ? ' · ' + item.notes : ''}` : item.notes || 'From Work Inbox',
-        type: item.type,
-        custom: true,
-      }
-      const workQueue = (prev.workQueue || []).map((w) =>
-        w.id === id ? { ...w, status: 'scheduled', scheduledAt: time, taskId: createdTask.id } : w,
-      )
-      return { ...prev, custom: [...prev.custom, createdTask], workQueue }
-    })
-    showToast('Scheduled to today’s plan.')
+  function handleScheduleWork() {
+    generate()
+      .then(() => showToast('Plan updated.'))
+      .catch((error) => showToast(error.message || 'Could not update the plan.'))
   }
 
   function handleRemoveWork(id) {
-    setBoard((prev) => ({ ...prev, workQueue: (prev.workQueue || []).filter((w) => w.id !== id) }))
+    deleteTask({ id })
+      .then(() => showToast('Removed from your inbox.'))
+      .catch((error) =>
+        showToast(error.message || 'Could not remove the task.'),
+      )
   }
 
   const nextCopy = nextTask
@@ -1044,6 +1068,15 @@ export default function Dashboard() {
             </div>
           </div>
 
+          {plannerError && (
+            <div
+              role="alert"
+              className="mt-4 rounded-xl border border-coral/30 bg-coral/10 px-3 py-2 text-[0.78rem] text-coral"
+            >
+              Could not load your plan: {plannerError.message}
+            </div>
+          )}
+
           <div className="mt-6">
             <StatStrip
               focusHours={focusHours}
@@ -1052,7 +1085,7 @@ export default function Dashboard() {
               totalCount={allTasks.length}
               planPct={planPct}
               productivity={productivity}
-              risk={risks[0]}
+              risk={topRisk}
             />
           </div>
 
@@ -1069,7 +1102,7 @@ export default function Dashboard() {
               />
               <PlanSection
                 tasks={allTasks}
-                done={board.done}
+                done={done}
                 nextId={nextTask?.id}
                 addOpen={addOpen}
                 form={form}
@@ -1085,8 +1118,7 @@ export default function Dashboard() {
 
             <div className="space-y-5">
               <WorkInboxSection
-                queue={board.workQueue || []}
-                tasks={allTasks}
+                queue={workQueue}
                 onPost={handlePostWork}
                 onSchedule={handleScheduleWork}
                 onRemove={handleRemoveWork}
@@ -1101,7 +1133,7 @@ export default function Dashboard() {
           </div>
 
           <div className="ff-grid mt-5 grid gap-5 xl:grid-cols-2">
-            <WellbeingSection score={score} restPlanned={board.sugs.s2 === 'done'} />
+            <WellbeingSection score={score} restPlanned={false} />
             <ProgressSection chart={chart} total={chartTotal} average={chartAverage} />
           </div>
 
