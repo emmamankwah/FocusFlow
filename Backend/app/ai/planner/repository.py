@@ -577,12 +577,13 @@ def complete_block(
                         ),
                     )
 
-            cursor.execute(
-                "INSERT INTO completion_history "
-                "(user_id, task_id, block_id, minutes, outcome) "
-                "VALUES (%s, %s, %s, %s, %s)",
-                (user_id, block["task_id"], block_id, used, outcome),
-            )
+            if block["kind"] == "focus":
+                cursor.execute(
+                    "INSERT INTO completion_history "
+                    "(user_id, task_id, block_id, minutes, outcome) "
+                    "VALUES (%s, %s, %s, %s, %s)",
+                    (user_id, block["task_id"], block_id, used, outcome),
+                )
         connection.commit()
         return dict(updated)
     except Exception:
@@ -636,11 +637,19 @@ def replace_auto_blocks(
 
 
 def list_completions(user_id: int, since: datetime) -> list[dict]:
+    """Return focus completions, excluding break/rest blocks.
+
+    Task completions have no block (``block_id IS NULL``); block completions are
+    only counted when the block is a focus block.
+    """
     return [
         dict(row)
         for row in _fetch_all(
-            "SELECT * FROM completion_history "
-            "WHERE user_id = %s AND created_at >= %s ORDER BY created_at",
+            "SELECT ch.* FROM completion_history ch "
+            "LEFT JOIN schedule_blocks b ON b.id = ch.block_id "
+            "WHERE ch.user_id = %s AND ch.created_at >= %s "
+            "AND (ch.block_id IS NULL OR b.kind = 'focus') "
+            "ORDER BY ch.created_at",
             (user_id, since),
         )
     ]
