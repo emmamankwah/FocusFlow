@@ -32,9 +32,11 @@ export function toScheduleTasks(blocks = []) {
       meta:
         block.kind === 'break'
           ? 'Recovery break'
-          : block.reason ||
-            (block.source === 'manual' ? 'Added by you' : 'Scheduled by FocusFlow'),
-      type: block.kind === 'break' ? 'rest' : 'focus',
+          : block.kind === 'rest'
+            ? 'Rest and recovery'
+            : block.reason ||
+              (block.source === 'manual' ? 'Added by you' : 'Scheduled by FocusFlow'),
+      type: block.kind === 'focus' ? 'focus' : 'rest',
       status: block.status,
       custom: block.source === 'manual',
       sub: block.kind === 'focus' ? block.reason || undefined : undefined,
