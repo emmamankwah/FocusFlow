@@ -186,7 +186,9 @@ export function todayFocusMinutes(blocks = [], today = new Date()) {
   return blocks
     .filter(
       (block) =>
-        block.status === 'completed' && dayKey(new Date(block.startAt)) === key,
+        block.kind === 'focus' &&
+        block.status === 'completed' &&
+        dayKey(new Date(block.startAt)) === key,
     )
     .reduce(
       (total, block) => total + minutesBetween(block.startAt, block.endAt),
