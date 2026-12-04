@@ -1,5 +1,51 @@
 # FocusFlow Backend
 
+## Prerequisites
+
+- **Python** (with `venv`)
+- **PostgreSQL** running locally on `localhost:5432` (with `pgvector` extension support)
+- **Docker** and **Docker Compose** (Docker Desktop on Windows/macOS, or Docker Engine + Compose plugin on Linux) — required for the local Redis container (`compose.redis.yml`) used by authentication and AI/RAG rate limiting
+- **Tesseract OCR** executable on `PATH` (only required for image upload OCR)
+
+> If you run your own local or remote Redis instead of Docker, set `LOCAL_START_REDIS=false` and update `REDIS_URL` in `.env`. Without a reachable Redis instance, login, OTP/email-change flows, AI chat, RAG, and `/ai/planner/generate` return HTTP `503`.
+
+## Setup Steps
+
+From the `Backend` directory:
+
+1. **Create and activate a virtual environment, then install dependencies:**
+
+   ```powershell
+   python -m venv venv
+   .\venv\Scripts\Activate.ps1
+   python -m pip install -r requirements.txt
+   ```
+
+   On macOS/Linux, activate the virtual environment with `source venv/bin/activate`.
+
+   The root requirements include the RAG dependencies. The equivalent RAG-specific install is `python -m pip install -r app/ai/rag/requirements.txt`.
+
+2. **Create `.env` from `.env.example`:**
+
+   ```powershell
+   Copy-Item .env.example .env
+   ```
+
+   Generate a `JWT_SECRET` (at least 32 characters):
+
+   ```powershell
+   python -c "import secrets; print(secrets.token_urlsafe(48))"
+   ```
+
+   Update `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, and any `SMTP_*` / `OPENAI_*` settings in `.env`. Keep `LOCAL_START_REDIS=true` and `REDIS_URL=redis://localhost:6379/0` to let the backend manage Redis through Docker.
+
+3. **Verify or apply database migrations:**
+
+   ```powershell
+   python migrate.py --status
+   python migrate.py
+   ```
+
 ## Database schema and migrations
 
 Schema files live in `schema/` and are applied in numeric order. The migration
@@ -32,17 +78,6 @@ shape; no application routes currently use them.
 
 `Backend/test/test_schema.py` is a schema contract test that fails when expected
 tables, columns, or migration ledger rows are missing.
-
-## Install
-
-From the backend directory, install the full application requirements:
-
-```powershell
-python -m pip install -r requirements.txt
-```
-
-The root requirements include the RAG dependencies. The equivalent RAG-specific
-install is `python -m pip install -r app/ai/rag/requirements.txt`.
 
 ### Image OCR
 
@@ -112,3 +147,28 @@ This uses the same setup and starts Docker Desktop from the terminal if needed,
 but runs Uvicorn with automatic reload. The reload subprocess belongs to the
 same job object, so it is stopped together with the server when the session
 ends.
+
+### Redis via Docker (manual or non-Windows)
+
+If you are not using the PowerShell launch scripts, ensure Docker is running and manage the Redis container directly from `Backend`:
+
+```bash
+# Start Redis (or use ./start-redis.ps1 on Windows)
+docker compose -f compose.redis.yml up -d --wait redis
+
+# Start the API (auto-starts Redis if LOCAL_START_REDIS=true)
+python -m uvicorn main:app --host 127.0.0.1 --port 8000
+
+# Stop Redis when finished (or use ./stop-dev.ps1 on Windows)
+docker compose -f compose.redis.yml stop redis
+```
+
+If you provide your own native/external Redis instead of Docker, set `LOCAL_START_REDIS=false` and point `REDIS_URL` to your server in `.env`.
+
+### Tests
+
+From `Backend` (with the virtual environment active, or run `./run_tests.bat` on Windows):
+
+```powershell
+python -m pytest test -v --tb=short
+```
