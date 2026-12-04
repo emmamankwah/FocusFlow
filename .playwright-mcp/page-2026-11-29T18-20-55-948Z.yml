@@ -1,0 +1,543 @@
+- generic [ref=e5]:
+  - complementary [ref=e6]:
+    - navigation [ref=e7]:
+      - link "FocusFlow" [ref=e8] [cursor=pointer]:
+        - /url: /
+      - link "How it works" [ref=e9] [cursor=pointer]:
+        - /url: "#how"
+      - link "Your week" [ref=e10] [cursor=pointer]:
+        - /url: "#week"
+      - link "Features" [ref=e11] [cursor=pointer]:
+        - /url: "#features"
+      - link "FAQ" [ref=e12] [cursor=pointer]:
+        - /url: "#faq"
+      - generic [ref=e13]:
+        - link "Log in" [ref=e14] [cursor=pointer]:
+          - /url: /login
+        - link "Get started +" [ref=e15] [cursor=pointer]:
+          - /url: /signup
+  - generic [ref=e16]:
+    - banner [ref=e17]:
+      - navigation [ref=e18]:
+        - link "FocusFlow" [ref=e19] [cursor=pointer]:
+          - /url: /
+        - generic [ref=e20]:
+          - link "How it works" [ref=e21] [cursor=pointer]:
+            - /url: "#how"
+          - link "Your week" [ref=e22] [cursor=pointer]:
+            - /url: "#week"
+          - link "Features" [ref=e23] [cursor=pointer]:
+            - /url: "#features"
+          - link "FAQ" [ref=e24] [cursor=pointer]:
+            - /url: "#faq"
+        - generic [ref=e25]:
+          - link "Log in" [ref=e26] [cursor=pointer]:
+            - /url: /login
+          - link "Get started" [ref=e27] [cursor=pointer]:
+            - /url: /signup
+    - main [ref=e28]:
+      - generic [ref=e31]:
+        - generic [ref=e32]:
+          - paragraph [ref=e33]: A planner that re-plans itself
+          - heading "Your semester, already planned." [level=1] [ref=e35]
+          - paragraph [ref=e36]: Add your syllabi, deadlines, and calendar once. FocusFlow builds the week around what is actually due, then rebuilds it the moment anything changes.
+          - generic [ref=e37]:
+            - link "Start planning free" [ref=e38] [cursor=pointer]:
+              - /url: /signup
+            - link "See a sample week" [ref=e39] [cursor=pointer]:
+              - /url: "#week"
+          - paragraph [ref=e40]: Free to start · No credit card · Every block stays editable
+          - generic [ref=e41]:
+            - generic [ref=e42]:
+              - term [ref=e43]: "4"
+              - definition [ref=e44]: signals watched at once
+            - generic [ref=e45]:
+              - term [ref=e46]: 24/7
+              - definition [ref=e47]: re-planning as things change
+            - generic [ref=e48]:
+              - term [ref=e49]: "0"
+              - definition [ref=e50]: manual reshuffles
+        - complementary "Sample FocusFlow week" [ref=e51]:
+          - generic [ref=e52]:
+            - generic [ref=e53]:
+              - generic [ref=e54]:
+                - paragraph [ref=e55]: This week
+                - paragraph [ref=e56]: Nov 2 - 8
+              - generic [ref=e57]: 6 due
+            - list [ref=e58]:
+              - listitem [ref=e59]:
+                - generic [ref=e60]:
+                  - generic [ref=e61]:
+                    - paragraph [ref=e62]: CS 240
+                    - paragraph [ref=e63]: Project checkpoint
+                  - generic [ref=e64]: On track
+                - generic [ref=e65]:
+                  - generic [ref=e66]: Due Fri, 11:59 PM
+                  - generic [ref=e68]: Tue 6-8 PM / Thu 7-9 PM / Fri 4-5 PM
+              - listitem [ref=e69]:
+                - generic [ref=e70]:
+                  - generic [ref=e71]:
+                    - paragraph [ref=e72]: BIO 172
+                    - paragraph [ref=e73]: Lab notebook
+                  - generic [ref=e74]: Re-planned
+                - generic [ref=e75]:
+                  - generic [ref=e76]: Due Tue, 6:00 PM
+                  - generic [ref=e78]: Moved to tonight, 7-9 PM
+              - listitem [ref=e79]:
+                - generic [ref=e80]:
+                  - generic [ref=e81]:
+                    - paragraph [ref=e82]: ECON 201
+                    - paragraph [ref=e83]: Problem Set 4
+                  - generic [ref=e84]: 2h left
+                - generic [ref=e85]:
+                  - generic [ref=e86]: Due Fri, 11:59 PM
+                  - generic [ref=e88]: Wed 4:30 PM / Fri 8 PM
+            - generic [ref=e89]:
+              - generic [ref=e90]: Re-planned 2 min ago
+              - generic [ref=e91]: 3 changes
+          - generic [ref=e92]:
+            - paragraph [ref=e93]: No manual reshuffle
+            - paragraph [ref=e94]: You just keep the plan honest.
+      - generic [ref=e96]:
+        - generic [ref=e97]:
+          - text: Smart Scheduling
+          - generic [ref=e98]: +
+        - generic [ref=e99]:
+          - text: Adaptive Re-planning
+          - generic [ref=e100]: +
+        - generic [ref=e101]:
+          - text: Deadline Risk Prediction
+          - generic [ref=e102]: +
+        - generic [ref=e103]:
+          - text: Focus Analytics
+          - generic [ref=e104]: +
+        - generic [ref=e105]:
+          - text: Burnout Detection
+          - generic [ref=e106]: +
+        - generic [ref=e107]:
+          - text: Habit Learning
+          - generic [ref=e108]: +
+        - generic [ref=e109]:
+          - text: Smart Notifications
+          - generic [ref=e110]: +
+        - generic [ref=e111]:
+          - text: Auto-nudges
+          - generic [ref=e112]: +
+        - generic [ref=e113]:
+          - text: Rest-Day Planning
+          - generic [ref=e114]: +
+        - generic [ref=e115]:
+          - text: Weekly Insights
+          - generic [ref=e116]: +
+        - generic [ref=e117]:
+          - text: Smart Scheduling
+          - generic [ref=e118]: +
+        - generic [ref=e119]:
+          - text: Adaptive Re-planning
+          - generic [ref=e120]: +
+        - generic [ref=e121]:
+          - text: Deadline Risk Prediction
+          - generic [ref=e122]: +
+        - generic [ref=e123]:
+          - text: Focus Analytics
+          - generic [ref=e124]: +
+        - generic [ref=e125]:
+          - text: Burnout Detection
+          - generic [ref=e126]: +
+        - generic [ref=e127]:
+          - text: Habit Learning
+          - generic [ref=e128]: +
+        - generic [ref=e129]:
+          - text: Smart Notifications
+          - generic [ref=e130]: +
+        - generic [ref=e131]:
+          - text: Auto-nudges
+          - generic [ref=e132]: +
+        - generic [ref=e133]:
+          - text: Rest-Day Planning
+          - generic [ref=e134]: +
+        - generic [ref=e135]:
+          - text: Weekly Insights
+          - generic [ref=e136]: +
+      - generic [ref=e138]:
+        - generic [ref=e139]:
+          - paragraph [ref=e140]: From deadline to plan
+          - heading "One line in. A week of work out." [level=2] [ref=e141]
+          - paragraph [ref=e142]: FocusFlow reads the date, checks what is already on your calendar, and places the work where it actually fits. Nothing is guessed silently.
+        - generic [ref=e143]:
+          - article [ref=e144]:
+            - generic [ref=e145]:
+              - generic [ref=e146]:
+                - paragraph [ref=e147]: The source
+                - paragraph [ref=e148]: CS 240 · Syllabus
+              - generic [ref=e149]: Page 3
+            - generic [ref=e150]:
+              - paragraph [ref=e151]: Course schedule
+              - paragraph [ref=e152]: Week 11 — Trees and graphs. Lab meets Thursday at 4:00 PM in Haslett 210.
+              - paragraph [ref=e153]: "Project checkpoint: due Friday, November 6 at 11:59 PM. Submit on Gradescope."
+              - paragraph [ref=e154]: Late submissions lose 10% per day. Questions? Post on the course forum.
+            - paragraph [ref=e155]: The highlighted line becomes a deadline
+          - article [ref=e161]:
+            - generic [ref=e162]:
+              - generic [ref=e163]:
+                - paragraph [ref=e164]: The plan
+                - paragraph [ref=e165]: CS 240 · Project checkpoint
+              - generic [ref=e166]: 5h planned
+            - generic [ref=e167]:
+              - generic [ref=e168]:
+                - paragraph [ref=e169]: Deadline
+                - paragraph [ref=e170]: Fri, Nov 6 · 11:59 PM
+              - generic [ref=e171]: On track
+            - list [ref=e172]:
+              - listitem [ref=e173]:
+                - generic [ref=e174]: Tue, Nov 3
+                - generic [ref=e175]: 6:00 - 8:00 PM
+              - listitem [ref=e176]:
+                - generic [ref=e177]: Thu, Nov 5
+                - generic [ref=e178]: 7:00 - 9:00 PM
+              - listitem [ref=e179]:
+                - generic [ref=e180]: Fri, Nov 6
+                - generic [ref=e181]: 4:00 - 5:00 PM
+            - paragraph [ref=e182]: Placed around your Thursday 4 PM lab and 7 PM practice. Move a block and the rest reflows.
+      - generic [ref=e184]:
+        - generic [ref=e185]:
+          - generic [ref=e186]:
+            - paragraph [ref=e187]: From one class to the whole picture
+            - heading "See your week before it happens" [level=2] [ref=e188]
+            - paragraph [ref=e189]: Classes, study blocks, and the rest of your life in one view. The plan protects the work that matters and leaves room for the things that are not school.
+          - link "Build your own week" [ref=e190] [cursor=pointer]:
+            - /url: /signup
+        - generic [ref=e192]:
+          - generic [ref=e193]:
+            - generic [ref=e194]:
+              - paragraph [ref=e195]: Mon
+              - paragraph [ref=e196]: Nov 2
+            - list [ref=e197]:
+              - listitem [ref=e198]:
+                - generic [ref=e199]: 9:00 AM
+                - generic [ref=e200]: PSYCH 101
+              - listitem [ref=e201]:
+                - generic [ref=e202]: 11:00 AM
+                - generic [ref=e203]: CS 240
+              - listitem [ref=e204]:
+                - generic [ref=e205]: 2:30 PM
+                - generic [ref=e206]: WRITING 160
+              - listitem [ref=e207]:
+                - generic [ref=e208]: 5:00 PM
+                - generic [ref=e209]: Workout
+          - generic [ref=e210]:
+            - generic [ref=e211]:
+              - paragraph [ref=e212]: Tue
+              - paragraph [ref=e213]: Nov 3
+            - list [ref=e214]:
+              - listitem [ref=e215]:
+                - generic [ref=e216]: 11:00 AM
+                - generic [ref=e217]: BIO 172
+              - listitem [ref=e218]:
+                - generic [ref=e219]: 1:00 PM
+                - generic [ref=e220]: ECON 201
+              - listitem [ref=e221]:
+                - generic [ref=e222]: 3:00 PM
+                - generic [ref=e223]: DESIGN 210
+              - listitem [ref=e224]:
+                - generic [ref=e225]: 6:00 PM
+                - generic [ref=e226]: Lab notebook due
+                - generic [ref=e227]: Focus today
+          - generic [ref=e228]:
+            - generic [ref=e229]:
+              - paragraph [ref=e230]: Wed
+              - paragraph [ref=e231]: Nov 4
+            - list [ref=e232]:
+              - listitem [ref=e233]:
+                - generic [ref=e234]: 9:00 AM
+                - generic [ref=e235]: PSYCH 101
+              - listitem [ref=e236]:
+                - generic [ref=e237]: 11:00 AM
+                - generic [ref=e238]: CS 240
+              - listitem [ref=e239]:
+                - generic [ref=e240]: 2:30 PM
+                - generic [ref=e241]: WRITING 160
+              - listitem [ref=e242]:
+                - generic [ref=e243]: 4:30 PM
+                - generic [ref=e244]: CS 240 project block
+              - listitem [ref=e245]:
+                - generic [ref=e246]: 7:00 PM
+                - generic [ref=e247]: Robotics
+          - generic [ref=e248]:
+            - generic [ref=e249]:
+              - paragraph [ref=e250]: Thu
+              - paragraph [ref=e251]: Nov 5
+            - list [ref=e252]:
+              - listitem [ref=e253]:
+                - generic [ref=e254]: 11:00 AM
+                - generic [ref=e255]: BIO 172
+              - listitem [ref=e256]:
+                - generic [ref=e257]: 1:00 PM
+                - generic [ref=e258]: ECON 201
+              - listitem [ref=e259]:
+                - generic [ref=e260]: 3:00 PM
+                - generic [ref=e261]: DESIGN 210
+              - listitem [ref=e262]:
+                - generic [ref=e263]: 7:00 PM
+                - generic [ref=e264]: CS 240 project block
+          - generic [ref=e265]:
+            - generic [ref=e266]:
+              - paragraph [ref=e267]: Fri
+              - paragraph [ref=e268]: Nov 6
+            - list [ref=e269]:
+              - listitem [ref=e270]:
+                - generic [ref=e271]: 9:00 AM
+                - generic [ref=e272]: CS 240 lab
+              - listitem [ref=e273]:
+                - generic [ref=e274]: 1:00 PM
+                - generic [ref=e275]: BIO 172 lab
+              - listitem [ref=e276]:
+                - generic [ref=e277]: 4:00 PM
+                - generic [ref=e278]: Project buffer
+              - listitem [ref=e279]:
+                - generic [ref=e280]: 8:00 PM
+                - generic [ref=e281]: ECON problem set
+          - generic [ref=e282]:
+            - generic [ref=e283]:
+              - paragraph [ref=e284]: Sat
+              - paragraph [ref=e285]: Nov 7
+            - list [ref=e286]:
+              - listitem [ref=e287]:
+                - generic [ref=e288]: 11:00 AM
+                - generic [ref=e289]: Laundry
+              - listitem [ref=e290]:
+                - generic [ref=e291]: 2:00 PM
+                - generic [ref=e292]: Reading catch-up
+          - generic [ref=e293]:
+            - generic [ref=e294]:
+              - paragraph [ref=e295]: Sun
+              - paragraph [ref=e296]: Nov 8
+            - list [ref=e297]:
+              - listitem [ref=e298]:
+                - generic [ref=e299]: 5:00 PM
+                - generic [ref=e300]: Rest
+              - listitem [ref=e301]:
+                - generic [ref=e302]: 7:00 PM
+                - generic [ref=e303]: Weekly review
+        - generic [ref=e304]:
+          - list [ref=e305]:
+            - listitem [ref=e306]: Class
+            - listitem [ref=e308]: Study block
+            - listitem [ref=e310]: Personal
+            - listitem [ref=e312]: Due
+          - paragraph [ref=e314]: Illustrative sample week. Your plan is built from your own schedule.
+      - generic [ref=e316]:
+        - generic [ref=e317]:
+          - paragraph [ref=e318]: How it thinks
+          - heading "Four signals, watched at once" [level=2] [ref=e319]
+          - paragraph [ref=e320]: None of these alone would catch a bad week. Together, they do.
+        - generic [ref=e321]:
+          - generic [ref=e322]:
+            - heading "Deadlines" [level=3] [ref=e325]
+            - paragraph [ref=e326]: How close each one is, and how much work is actually left before it arrives.
+          - generic [ref=e327]:
+            - heading "Free time" [level=3] [ref=e330]
+            - paragraph [ref=e331]: What is genuinely open on your calendar, not what a static plan assumes.
+          - generic [ref=e332]:
+            - heading "Your habits" [level=3] [ref=e335]
+            - paragraph [ref=e336]: Slow coding sessions, strong mornings, the weeknights you tend to skip.
+          - generic [ref=e337]:
+            - heading "Conflicts" [level=3] [ref=e340]
+            - paragraph [ref=e341]: Practice, shifts, and events that quietly eat into the hours you planned to study.
+      - generic [ref=e343]:
+        - generic [ref=e344]:
+          - paragraph [ref=e345]: Features
+          - heading "What it does with all that" [level=2] [ref=e346]
+          - paragraph [ref=e347]: Not static plans — every panel below is rebuilt from your real week.
+        - generic [ref=e348]:
+          - generic [ref=e349]:
+            - generic [ref=e350]:
+              - heading "Your week, at a glance" [level=3] [ref=e351]
+              - generic [ref=e352]: Sample
+            - paragraph [ref=e353]: Focus time by day, so you can see what is actually working — not just what is scheduled.
+            - generic [ref=e354]:
+              - generic [ref=e355]: Mon
+              - generic [ref=e357]: Tue
+              - generic [ref=e359]: Wed
+              - generic [ref=e361]: Thu
+              - generic [ref=e363]: Fri
+              - generic [ref=e365]: Sat
+              - generic [ref=e367]: Sun
+            - paragraph [ref=e369]: Wednesday carries the most focus time. Saturday is deliberately light.
+          - generic [ref=e370]:
+            - heading "Odds before it is too late" [level=3] [ref=e371]
+            - paragraph [ref=e372]: A live estimate of finishing on time — and what closes the gap.
+            - generic [ref=e373]:
+              - generic [ref=e374]: 0%
+              - paragraph [ref=e379]: chance of missing Database assignment without two hours today.
+          - generic [ref=e380]:
+            - heading "Ask it directly" [level=3] [ref=e381]
+            - paragraph [ref=e382]: Plain questions, answered from your real calendar.
+            - generic [ref=e383]: “I have football tomorrow — rearrange my week.”
+            - generic [ref=e389]: Moved Thursday’s reading to tonight, kept Friday clear.
+          - generic [ref=e390]:
+            - heading "Catches overload early" [level=3] [ref=e391]
+            - paragraph [ref=e392]: This week compared with your normal pace.
+            - generic [ref=e394]:
+              - generic [ref=e395]: Usual load
+              - generic [ref=e396]: This week
+      - generic [ref=e398]:
+        - generic [ref=e399]:
+          - paragraph [ref=e400]: And it keeps going
+          - heading "Every input turns into a decision" [level=2] [ref=e401]
+          - paragraph [ref=e402]: A planner is only useful if it keeps up. FocusFlow treats every change as a new constraint, not an exception to apologize for.
+        - list [ref=e403]:
+          - listitem [ref=e404]:
+            - generic [ref=e405]: Canvas assignment
+            - generic [aria-hidden] [ref=e406]: →
+            - generic [ref=e407]: Three study blocks before Friday
+          - listitem [ref=e408]:
+            - generic [ref=e409]: Syllabus exam date
+            - generic [aria-hidden] [ref=e410]: →
+            - generic [ref=e411]: Review spread across two weeks
+          - listitem [ref=e412]:
+            - generic [ref=e413]: A missed session
+            - generic [aria-hidden] [ref=e414]: →
+            - generic [ref=e415]: Moved to the next open hour
+          - listitem [ref=e416]:
+            - generic [ref=e417]: Practice at 6 PM
+            - generic [aria-hidden] [ref=e418]: →
+            - generic [ref=e419]: Study shifted to the morning
+          - listitem [ref=e420]:
+            - generic [ref=e421]: A heavy Wednesday
+            - generic [aria-hidden] [ref=e422]: →
+            - generic [ref=e423]: Thursday lightened automatically
+      - generic [ref=e425]:
+        - paragraph [ref=e426]: Students first. The same engine works for anyone whose week is a mix of deadlines, meetings, and time that is not really theirs.
+        - list [ref=e427]:
+          - listitem [ref=e428]: Students
+          - listitem [ref=e429]: Developers
+          - listitem [ref=e430]: Freelancers
+          - listitem [ref=e431]: Researchers
+          - listitem [ref=e432]: Teams
+      - generic [ref=e434]:
+        - generic [ref=e435]:
+          - generic [ref=e436]:
+            - paragraph [ref=e437]: A sample week in FocusFlow
+            - paragraph [ref=e438]: Illustrative, not a live account
+          - generic [ref=e439]:
+            - generic [ref=e440]:
+              - term [ref=e441]: "6"
+              - definition [ref=e442]: deadlines tracked
+            - generic [ref=e443]:
+              - term [ref=e444]: 11h
+              - definition [ref=e445]: study time placed
+            - generic [ref=e446]:
+              - term [ref=e447]: "3"
+              - definition [ref=e448]: automatic re-plans
+            - generic [ref=e449]:
+              - term [ref=e450]: "0"
+              - definition [ref=e451]: manual reshuffles
+        - generic [ref=e452]:
+          - generic [ref=e453]:
+            - paragraph [ref=e454]: Why it is built this way
+            - heading "Built for the week you actually have" [level=2] [ref=e455]
+            - paragraph [ref=e456]: Not the week you meant to have. FocusFlow starts from the real calendar, the real energy, and the work that is genuinely due.
+          - generic [ref=e457]:
+            - generic [ref=e458]:
+              - generic [ref=e459]: "01"
+              - heading "Plans, not lists" [level=3] [ref=e460]
+              - paragraph [ref=e461]: A list tells you what exists. A plan tells you when you will actually do it.
+            - generic [ref=e462]:
+              - generic [ref=e463]: "02"
+              - heading "Re-plans, not guilt" [level=3] [ref=e464]
+              - paragraph [ref=e465]: When the week breaks, the work moves. It does not just turn red and wait for you.
+            - generic [ref=e466]:
+              - generic [ref=e467]: "03"
+              - heading "You stay in control" [level=3] [ref=e468]
+              - paragraph [ref=e469]: Every block is editable. The planner proposes; you decide what your week looks like.
+        - paragraph [ref=e470]: FocusFlow organizes your work. It never writes, completes, or submits coursework for you.
+      - generic [ref=e473]:
+        - generic [ref=e474]:
+          - paragraph [ref=e475]: Questions
+          - heading "Before you hand over your week" [level=2] [ref=e476]
+          - paragraph [ref=e477]: The short answers. Anything else, ask us directly.
+        - generic [ref=e478]:
+          - group [ref=e479]:
+            - generic "Is FocusFlow free? +" [active] [ref=e480] [cursor=pointer]:
+              - text: Is FocusFlow free?
+              - generic [ref=e481]: +
+            - paragraph [ref=e551]: FocusFlow is free to start. If paid tools arrive later, they will be optional and clearly separate from the core planner.
+          - group [ref=e482]:
+            - generic "What can I add? +" [ref=e483] [cursor=pointer]:
+              - text: What can I add?
+              - generic [ref=e484]: +
+          - group [ref=e485]:
+            - generic "Does it do my work for me? +" [ref=e486] [cursor=pointer]:
+              - text: Does it do my work for me?
+              - generic [ref=e487]: +
+          - group [ref=e488]:
+            - generic "What happens when I miss something? +" [ref=e489] [cursor=pointer]:
+              - text: What happens when I miss something?
+              - generic [ref=e490]: +
+          - group [ref=e491]:
+            - generic "Do I need to connect Canvas? +" [ref=e492] [cursor=pointer]:
+              - text: Do I need to connect Canvas?
+              - generic [ref=e493]: +
+          - group [ref=e494]:
+            - generic "What happens to my data? +" [ref=e495] [cursor=pointer]:
+              - text: What happens to my data?
+              - generic [ref=e496]: +
+    - generic [ref=e500]:
+      - generic [ref=e501]:
+        - paragraph [ref=e502]: Start with one deadline
+        - heading "Give your week to something that keeps up with it." [level=2] [ref=e503]
+        - paragraph [ref=e504]: Set up your first week in a few minutes. No credit card, no perfect calendar required.
+        - generic [ref=e505]:
+          - link "Start planning free" [ref=e506] [cursor=pointer]:
+            - /url: /signup
+          - link "I have an account" [ref=e507] [cursor=pointer]:
+            - /url: /login
+        - paragraph [ref=e508]: Free to start · Plans stay editable · It never does the work for you
+      - list [ref=e509]:
+        - listitem [ref=e510]:
+          - generic [ref=e511]: "01"
+          - generic [ref=e512]: Add a syllabus, a deadline, or a single task
+        - listitem [ref=e513]:
+          - generic [ref=e514]: "02"
+          - generic [ref=e515]: FocusFlow places the work around your real calendar
+        - listitem [ref=e516]:
+          - generic [ref=e517]: "03"
+          - generic [ref=e518]: Change anything and the plan rebuilds itself
+    - contentinfo [ref=e519]:
+      - generic [ref=e520]:
+        - generic [ref=e521]:
+          - generic [ref=e522]:
+            - link "FocusFlow" [ref=e523] [cursor=pointer]:
+              - /url: /
+            - paragraph [ref=e524]: An intelligent productivity coach that watches your deadlines, free time, habits, and conflicts — then rebuilds your week the moment any of it changes.
+          - generic [ref=e525]:
+            - paragraph [ref=e526]: Product
+            - list [ref=e527]:
+              - listitem [ref=e528]:
+                - link "How it works" [ref=e529] [cursor=pointer]:
+                  - /url: "#how"
+              - listitem [ref=e530]:
+                - link "Your week" [ref=e531] [cursor=pointer]:
+                  - /url: "#week"
+              - listitem [ref=e532]:
+                - link "Features" [ref=e533] [cursor=pointer]:
+                  - /url: "#features"
+              - listitem [ref=e534]:
+                - link "FAQ" [ref=e535] [cursor=pointer]:
+                  - /url: "#faq"
+          - generic [ref=e536]:
+            - paragraph [ref=e537]: Company
+            - list [ref=e538]:
+              - listitem [ref=e539]: About
+              - listitem [ref=e540]: Contact
+              - listitem [ref=e541]: Careers
+          - generic [ref=e542]:
+            - paragraph [ref=e543]: Legal
+            - list [ref=e544]:
+              - listitem [ref=e545]: Privacy
+              - listitem [ref=e546]: Terms
+              - listitem [ref=e547]: Security
+        - generic [ref=e548]:
+          - paragraph [ref=e549]: © 2026 FocusFlow AI
+          - paragraph [ref=e550]: FocusFlow organizes your school. It does not complete or submit coursework for you.
