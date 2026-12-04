@@ -1,11 +1,37 @@
 # FocusFlow Backend
 
-## Database schema updates
+## Database schema and migrations
 
-For an existing database, apply numbered SQL updates from `schema` in order.
-The `schema/003_user_type.sql` migration adds the signup user type to verified
-and pending accounts. Fresh databases should be initialized from
-`schema/000_auth.sql` and the remaining schema files.
+Schema files live in `schema/` and are applied in numeric order. The migration
+runner records applied files in the `schema_migrations` table.
+
+```powershell
+python migrate.py --status   # show applied/pending migrations and checksum mismatches
+python migrate.py            # apply pending migrations
+python migrate.py --baseline # record current files as applied without executing them
+```
+
+Use `--baseline` on an existing database that already has the schema objects but
+no `schema_migrations` ledger. Use plain `python migrate.py` for fresh or
+partially-migrated databases.
+
+| File | Purpose |
+|---|---|
+| `000_auth.sql` | Core auth tables: `users`, `pending_users`, `otp_table` |
+| `001_rag.sql` | RAG storage: `documents`, `document_chunks`, pgvector |
+| `002_email_change.sql` | Email-change and token-version tables |
+| `003_user_type.sql` | Signup user type constraints for auth tables |
+| `004_hybrid_search.sql` | Full-text search vector for hybrid RAG |
+| `005_planner.sql` | Planner tables: settings, tasks, availability, events, blocks, history |
+| `006_conversations.sql` | Legacy conversation history tables (codified for rebuild parity) |
+| `007_reconcile_auth.sql` | Reconcile old email-PK auth tables to id-PK + unique email shape |
+
+`006_conversations.sql` codifies existing `conversations` and
+`conversation_messages` tables so repository schema can rebuild the current live
+shape; no application routes currently use them.
+
+`Backend/test/test_schema.py` is a schema contract test that fails when expected
+tables, columns, or migration ledger rows are missing.
 
 ## Install
 
