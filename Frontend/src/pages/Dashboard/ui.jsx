@@ -21,8 +21,8 @@ export function LogoutButton({ className = '', onNavigate }) {
   return (
     <button
       type="button"
-      onClick={() => {
-        logout()
+      onClick={async () => {
+        await logout()
         onNavigate?.()
         navigate('/login', { replace: true })
       }}

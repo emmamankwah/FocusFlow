@@ -18,3 +18,5 @@ redis>=5.0,<7.0
 pytesseract
 Pillow
 pgvector
+tzdata
+pytest

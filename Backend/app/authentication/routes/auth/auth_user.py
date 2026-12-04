@@ -1,6 +1,8 @@
 """Authentication routes and HTTP status mapping for service results."""
 
-from fastapi import APIRouter, Depends
+import re
+
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
 from app.authentication.model.user import (
@@ -21,6 +23,7 @@ from app.authentication.service.auth_service.service_users import (
     change_password as change_password_user,
     get_profile as get_profile_user,
     login_user,
+    logout_user,
     register_user,
     request_email_change as request_email_change_user,
     request_otp,
@@ -33,6 +36,21 @@ from app.authentication.service.auth_service.service_users import (
 )
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+
+_RETRY_AFTER_RE = re.compile(r"(\d+)\s+(second|minute)", re.IGNORECASE)
+
+
+def _retry_after_seconds(message: str, result: dict) -> int | None:
+    value = result.get("retryAfter")
+    if value is not None:
+        return int(value)
+
+    match = _RETRY_AFTER_RE.search(message)
+    if not match:
+        return None
+    amount = int(match.group(1))
+    return amount * 60 if match.group(2).lower().startswith("minute") else amount
 
 
 def _auth_response(result: dict):
@@ -62,7 +80,14 @@ def _auth_response(result: dict):
     else:
         status_code = 400
 
-    return JSONResponse(status_code=status_code, content=result)
+    headers: dict[str, str] = {}
+    if status_code == 429:
+        retry_after = _retry_after_seconds(message, result)
+        if retry_after is not None:
+            headers["Retry-After"] = str(retry_after)
+
+    body = {key: value for key, value in result.items() if key != "retryAfter"}
+    return JSONResponse(status_code=status_code, content=body, headers=headers)
 
 
 @router.post("/register")
@@ -71,8 +96,14 @@ def register(user_data: UserRegister):
 
 
 @router.post("/login")
-def login(user: UserLogin):
-    return _auth_response(login_user(user))
+def login(user: UserLogin, request: Request):
+    client_ip = request.client.host if request.client else "unknown"
+    return _auth_response(login_user(user, client_ip))
+
+
+@router.post("/logout")
+def logout(user_id: int = Depends(get_current_user_id)):
+    return _auth_response(logout_user(user_id))
 
 
 @router.post("/verify-otp")

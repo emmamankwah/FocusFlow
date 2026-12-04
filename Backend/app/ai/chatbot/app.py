@@ -11,7 +11,9 @@ The same routes are exposed two ways:
 from fastapi import APIRouter, Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.ai.response_cache import response_cache
 from app.ai.rate_limit import ai_user_rate_limit
+from app.ai.planner import service as planner_service
 
 from . import chat_service, models
 
@@ -26,13 +28,39 @@ def health() -> dict:
 @router.post("/chat")
 def chat(
     request: models.ChatRequest,
-    _user_id: int = Depends(ai_user_rate_limit),
+    user_id: int = Depends(ai_user_rate_limit),
 ) -> models.ChatResponse:
+    context = request.context
+    try:
+        context = planner_service.build_context(user_id) or context
+    except Exception:
+        # The assistant still answers without grounding when the database is
+        # unavailable; the client-supplied context remains a safe fallback.
+        pass
+
+    key = response_cache.make_key(
+        user_id,
+        "planner",
+        [
+            {
+                "role": message.role,
+                "content": response_cache.normalize(message.content),
+            }
+            for message in request.messages
+        ],
+        response_cache.normalize(context or ""),
+    )
+    cached = response_cache.get(key)
+    if cached is not None:
+        return models.ChatResponse(reply=cached)
+
     reply = chat_service.get_reply(
         messages=request.messages,
-        context=request.context,
+        context=context,
         mode="planner",
     )
+    if reply:
+        response_cache.set(key, reply)
     return models.ChatResponse(reply=reply)
 
 

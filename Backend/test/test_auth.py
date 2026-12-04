@@ -245,6 +245,56 @@ class AuthFlowTests(unittest.TestCase):
         self.assertIn("error", self._login(email, PASSWORD))
         self.assertIn("access_token", self._login(email, NEW_PASSWORD))
 
+    def test_logout_revokes_existing_tokens(self):
+        email, _ = self._verified_user()
+        token = self._login(email)["access_token"]
+        headers = self._headers(token)
+
+        self.assertEqual(
+            self.client.get("/auth/profile", headers=headers).status_code,
+            200,
+        )
+
+        logout = self.client.post("/auth/logout", headers=headers)
+        self.assertEqual(logout.status_code, 200)
+        self.assertEqual(logout.json()["message"], "Logged out.")
+
+        self.assertEqual(
+            self.client.get("/auth/profile", headers=headers).status_code,
+            401,
+        )
+
+    def test_logout_revokes_all_devices_without_affecting_other_users(self):
+        email, _ = self._verified_user()
+        other_email, _ = self._verified_user()
+        first_headers = self._headers(self._login(email)["access_token"])
+        second_headers = self._headers(self._login(email)["access_token"])
+        other_headers = self._headers(self._login(other_email)["access_token"])
+
+        for headers in (first_headers, second_headers, other_headers):
+            self.assertEqual(
+                self.client.get("/auth/profile", headers=headers).status_code,
+                200,
+            )
+
+        self.assertEqual(
+            self.client.post("/auth/logout", headers=first_headers).status_code,
+            200,
+        )
+
+        self.assertEqual(
+            self.client.get("/auth/profile", headers=first_headers).status_code,
+            401,
+        )
+        self.assertEqual(
+            self.client.get("/auth/profile", headers=second_headers).status_code,
+            401,
+        )
+        self.assertEqual(
+            self.client.get("/auth/profile", headers=other_headers).status_code,
+            200,
+        )
+
     def test_profile_rejects_email_field(self):
         email, username = self._verified_user()
         token = self._login(email)["access_token"]
@@ -649,6 +699,49 @@ class AuthFlowTests(unittest.TestCase):
             _, _, response = self._register(username=username)
             self.assertEqual(response.status_code, 422)
             self.assertIn("detail", response.json())
+
+    def test_reset_flow_does_not_reveal_account_existence(self):
+        known_email, _ = self._verified_user()
+        unknown_email = _email()
+        self.emails.append(unknown_email)
+
+        known_verify = self.client.post(
+            "/auth/verify-reset-otp",
+            json={"email": known_email, "otp": "000000"},
+        )
+        unknown_verify = self.client.post(
+            "/auth/verify-reset-otp",
+            json={"email": unknown_email, "otp": "000000"},
+        )
+        self.assertEqual(known_verify.status_code, unknown_verify.status_code)
+        self.assertEqual(known_verify.json(), unknown_verify.json())
+        self.assertEqual(
+            known_verify.json().get("error"),
+            "Invalid or expired verification code.",
+        )
+
+        known_reset = self.client.post(
+            "/auth/reset-password",
+            json={
+                "email": known_email,
+                "otp": "000000",
+                "newPassword": NEW_PASSWORD,
+            },
+        )
+        unknown_reset = self.client.post(
+            "/auth/reset-password",
+            json={
+                "email": unknown_email,
+                "otp": "000000",
+                "newPassword": NEW_PASSWORD,
+            },
+        )
+        self.assertEqual(known_reset.status_code, unknown_reset.status_code)
+        self.assertEqual(known_reset.json(), unknown_reset.json())
+        self.assertEqual(
+            known_reset.json().get("error"),
+            "Invalid or expired verification code.",
+        )
 
 
 if __name__ == "__main__":

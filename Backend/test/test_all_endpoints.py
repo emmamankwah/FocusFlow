@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from main import app
 
 import app.ai.rate_limit as _ai_limits
+from app.authentication.security.current_user import get_current_user_id
 
 
 class EndpointMatrixTests(unittest.TestCase):
@@ -38,24 +39,18 @@ class EndpointMatrixTests(unittest.TestCase):
         res = self.client.post("/ai/chat", json={})
         self.assertEqual(res.status_code, 401)
 
-    def test_planner_generate_endpoint(self):
-        payload = {
-            "tasks": [
-                {"id": 1, "title": "Implement matrix test", "deadline": None, "priority": 1},
-                {"id": 2, "title": "Run all tests", "deadline": None, "priority": 2},
-            ]
-        }
-        res = self.client.post("/ai/planner/generate", json=payload)
-        self.assertEqual(res.status_code, 200)
-        data = res.json()
-        self.assertIn("tasks", data)
-        self.assertEqual(len(data["tasks"]), 2)
-        self.assertIn("scheduled_time", data["tasks"][0])
+    def test_planner_generate_requires_auth(self):
+        res = self.client.post("/ai/planner/generate", json={})
+        self.assertEqual(res.status_code, 401)
 
     def test_planner_generate_rate_limited(self):
-        with mock.patch.object(_ai_limits, "ai_request_limiter") as limiter:
-            limiter.hit.return_value = 30.0
-            res = self.client.post("/ai/planner/generate", json={"tasks": []})
+        app.dependency_overrides[get_current_user_id] = lambda: 1
+        try:
+            with mock.patch.object(_ai_limits, "ai_request_limiter") as limiter:
+                limiter.hit.return_value = 30.0
+                res = self.client.post("/ai/planner/generate", json={})
+        finally:
+            app.dependency_overrides.pop(get_current_user_id, None)
 
         self.assertEqual(res.status_code, 429)
         self.assertEqual(res.headers.get("Retry-After"), "30")
@@ -88,6 +83,10 @@ class EndpointMatrixTests(unittest.TestCase):
 
     def test_auth_profile_requires_auth(self):
         res = self.client.get("/auth/profile")
+        self.assertEqual(res.status_code, 401)
+
+    def test_auth_logout_requires_auth(self):
+        res = self.client.post("/auth/logout")
         self.assertEqual(res.status_code, 401)
 
     def test_auth_update_profile_requires_auth(self):

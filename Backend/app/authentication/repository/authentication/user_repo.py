@@ -331,6 +331,25 @@ def _bump_token_version(cursor, user_id: int) -> int:
     return cursor.fetchone()["version"]
 
 
+def revoke_user_sessions(user_id: int) -> int | None:
+    """Invalidate every access token issued to ``user_id``."""
+    connection = _connect()
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT 1 FROM users WHERE id = %s", (user_id,))
+            if cursor.fetchone() is None:
+                connection.rollback()
+                return None
+            token_version = _bump_token_version(cursor, user_id)
+        connection.commit()
+        return token_version
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+
 def get_pending_email_change(user_id: int) -> dict | None:
     connection = _connect()
     try:
