@@ -272,9 +272,62 @@ The system monitors workload intensity:
 
 ## Local Development
 
-Run the frontend and backend as separate services. For backend installation and startup instructions, see [Backend/README.md](Backend/README.md). Install frontend dependencies from `Frontend` with `npm install`, then start Vite with `npm run dev`.
+Run the frontend and backend as separate services. For full backend, migration, and Docker/Redis details, see [Backend/README.md](Backend/README.md).
 
-Configure PostgreSQL, Redis, SMTP, and any AI provider credentials through local environment variables. Image OCR also requires the Tesseract executable on the host. The FastEmbed model downloads on first use and is cached locally.
+### Prerequisites
+
+- **Python** (with `venv` support)
+- **Node.js** and **npm** (for `Frontend`)
+- **PostgreSQL** (with `pgvector` support, running on port `5432`)
+- **Docker** and **Docker Compose** (Docker Desktop on Windows/macOS, or Docker Engine + Compose on Linux) — used to run the local Redis container (`Backend/compose.redis.yml`) for auth and AI rate limiting
+- **Tesseract OCR** executable on `PATH` (required only for image upload OCR)
+
+> The FastEmbed embedding model downloads on first document ingestion/warm-up and is cached locally.
+
+### Setup Steps
+
+1. **Configure and install the backend:**
+   ```powershell
+   cd Backend
+   python -m venv venv
+   .\venv\Scripts\Activate.ps1
+   python -m pip install -r requirements.txt
+   Copy-Item .env.example .env
+   ```
+   On macOS/Linux, activate with `source venv/bin/activate` and copy with `cp .env.example .env`.
+
+2. **Set required values in `Backend/.env`:**
+   - Generate a `JWT_SECRET` (at least 32 characters):
+     ```powershell
+     python -c "import secrets; print(secrets.token_urlsafe(48))"
+     ```
+   - Set `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, and `OPENAI_API_KEY` / `SMTP_*` as needed.
+   - Keep `LOCAL_START_REDIS=true` and `REDIS_URL=redis://localhost:6379/0` to use the included Docker Compose Redis container (or set `LOCAL_START_REDIS=false` if pointing `REDIS_URL` at your own Redis instance).
+
+3. **Run database migrations (from `Backend`):**
+   ```powershell
+   python migrate.py
+   ```
+
+4. **Start the backend (and Redis via Docker):**
+   - **Windows (recommended):** starts Docker Desktop if needed, checks PostgreSQL, starts Redis via Docker Compose, and launches Uvicorn on `http://127.0.0.1:8000`:
+     ```powershell
+     ./start-local-prod.ps1   # or ./start-dev.ps1 for auto-reload
+     ```
+     Stop the Redis container later with `./stop-dev.ps1`.
+   - **Cross-platform / manual:** ensure Docker and PostgreSQL are running, then run:
+     ```bash
+     docker compose -f compose.redis.yml up -d --wait redis
+     python -m uvicorn main:app --host 127.0.0.1 --port 8000
+     ```
+
+5. **Install and start the frontend (from `Frontend`):**
+   ```powershell
+   cd Frontend
+   npm install
+   npm run dev
+   ```
+   Vite serves the UI at `http://localhost:5173` and proxies API requests to `http://127.0.0.1:8000`.
 
 
 
