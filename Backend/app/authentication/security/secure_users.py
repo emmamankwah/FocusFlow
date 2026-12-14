@@ -1,5 +1,7 @@
 """Hashing helpers for passwords and one-time codes."""
 
+import threading
+
 from passlib.context import CryptContext
 
 from app.authentication.utilities.authentication_user.otp import generate_otp
@@ -11,6 +13,21 @@ pwd_context = CryptContext(
 
 MAX_PASSWORD_LENGTH = 128
 MAX_OTP_LENGTH = 6
+
+_dummy_password_hash: str | None = None
+_dummy_lock = threading.Lock()
+
+
+def get_dummy_password_hash() -> str:
+    """Return a cached Argon2 hash used to equalize unknown-user login timing."""
+    global _dummy_password_hash
+    if _dummy_password_hash is None:
+        with _dummy_lock:
+            if _dummy_password_hash is None:
+                _dummy_password_hash = pwd_context.hash(
+                    "FocusFlow-Timing-Equalizer-!9aZ"
+                )
+    return _dummy_password_hash
 
 
 def hash_password(password: str) -> str:

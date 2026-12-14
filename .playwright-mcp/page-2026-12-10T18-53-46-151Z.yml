@@ -1,0 +1,31 @@
+- main [ref=f2e65]:
+  - complementary [ref=f2e66]:
+    - generic [ref=f2e67]:
+      - link "FocusFlow home" [ref=f2e68] [cursor=pointer]:
+        - /url: /
+        - generic [ref=f2e72]: FocusFlow
+      - generic [ref=f2e73]: AI planner
+    - generic [ref=f2e74]:
+      - paragraph [ref=f2e75]: Locked out?
+      - paragraph [ref=f2e76]: A reset code gets you back to your plan in under a minute.
+    - generic [ref=f2e77]:
+      - generic [ref=f2e78]: Deadlines
+      - generic [ref=f2e80]: Free time
+      - generic [ref=f2e82]: Habits
+      - generic [ref=f2e84]: Conflicts
+  - generic [ref=f2e88]:
+    - generic [ref=f2e89]:
+      - paragraph [ref=f2e90]: Account recovery
+      - heading "Forgot password?" [active] [level=1] [ref=f2e91]
+      - paragraph [ref=f2e92]: Enter your email and we'll send a password reset code.
+    - generic [ref=f2e94]:
+      - generic [ref=f2e95]:
+        - generic [ref=f2e96]: Email
+        - textbox "Email" [ref=f2e98]:
+          - /placeholder: you@school.edu
+      - button "Send reset code" [ref=f2e99]
+    - paragraph [ref=f2e102]:
+      - text: Remember your password?
+      - link "Back to log in" [ref=f2e103] [cursor=pointer]:
+        - /url: /login
+    - paragraph [ref=f2e104]: Preview build · accounts stay in this browser.

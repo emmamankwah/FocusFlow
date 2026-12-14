@@ -18,6 +18,7 @@ from app.authentication.model.user import (
     UserRegister,
 )
 from app.authentication.security.current_user import get_current_user_id
+from app.authentication.security.rate_limit import extract_client_ip
 from app.authentication.service.auth_service.service_users import (
     cancel_email_change as cancel_email_change_user,
     change_password as change_password_user,
@@ -90,15 +91,19 @@ def _auth_response(result: dict):
     return JSONResponse(status_code=status_code, content=body, headers=headers)
 
 
+def _client_ip(request: Request) -> str:
+    peer = request.client.host if request.client else None
+    return extract_client_ip(peer, request.headers.get("x-forwarded-for"))
+
+
 @router.post("/register")
-def register(user_data: UserRegister):
-    return _auth_response(register_user(user_data))
+def register(user_data: UserRegister, request: Request):
+    return _auth_response(register_user(user_data, _client_ip(request)))
 
 
 @router.post("/login")
 def login(user: UserLogin, request: Request):
-    client_ip = request.client.host if request.client else "unknown"
-    return _auth_response(login_user(user, client_ip))
+    return _auth_response(login_user(user, _client_ip(request)))
 
 
 @router.post("/logout")
@@ -107,29 +112,38 @@ def logout(user_id: int = Depends(get_current_user_id)):
 
 
 @router.post("/verify-otp")
-def verify(payload: OtpVerification):
-    return _auth_response(verify_otp(payload.email, payload.otp))
+def verify(payload: OtpVerification, request: Request):
+    return _auth_response(
+        verify_otp(payload.email, payload.otp, _client_ip(request))
+    )
 
 
 @router.post("/verify-reset-otp")
-def verify_reset(payload: OtpVerification):
-    return _auth_response(verify_reset_otp_user(payload.email, payload.otp))
+def verify_reset(payload: OtpVerification, request: Request):
+    return _auth_response(
+        verify_reset_otp_user(payload.email, payload.otp, _client_ip(request))
+    )
 
 
 @router.post("/resend-otp")
-def resend(payload: OtpResend):
-    return _auth_response(resend_otp(payload.email))
+def resend(payload: OtpResend, request: Request):
+    return _auth_response(resend_otp(payload.email, _client_ip(request)))
 
 
 @router.post("/forgot-password")
-def forgot_password(payload: OtpRequest):
-    return _auth_response(request_otp(payload.email))
+def forgot_password(payload: OtpRequest, request: Request):
+    return _auth_response(request_otp(payload.email, _client_ip(request)))
 
 
 @router.post("/reset-password")
-def reset(payload: ResetPassword):
+def reset(payload: ResetPassword, request: Request):
     return _auth_response(
-        reset_password(payload.email, payload.otp, payload.newPassword)
+        reset_password(
+            payload.email,
+            payload.otp,
+            payload.newPassword,
+            _client_ip(request),
+        )
     )
 
 

@@ -48,6 +48,7 @@ from app.authentication.repository.authentication.user_repo import (
 )
 from app.authentication.security.rate_limit import RedisSlidingWindowLimiter
 from app.authentication.security.secure_users import (
+    get_dummy_password_hash,
     hash_password,
     verify_password,
     secure_verify_otp,
@@ -84,6 +85,20 @@ LOGIN_FAILED_WINDOW_SECONDS = int(
     os.getenv("LOGIN_FAILED_WINDOW_SECONDS", str(15 * 60))
 )
 
+# Public unauthenticated auth routes (register, OTP verify/resend, password
+# reset) share a per-IP ceiling to stop SMTP flooding and username squatting.
+AUTH_IP_RATE_LIMIT = int(os.getenv("AUTH_IP_RATE_LIMIT", "30"))
+AUTH_IP_RATE_WINDOW_SECONDS = int(
+    os.getenv("AUTH_IP_RATE_WINDOW_SECONDS", str(15 * 60))
+)
+
+# Authenticated password-confirmation checks (change password / email change)
+# are rate-limited per user so a stolen token cannot brute-force the password.
+PASSWORD_VERIFY_FAILED_LIMIT = int(os.getenv("PASSWORD_VERIFY_FAILED_LIMIT", "5"))
+PASSWORD_VERIFY_WINDOW_SECONDS = int(
+    os.getenv("PASSWORD_VERIFY_WINDOW_SECONDS", str(15 * 60))
+)
+
 RESET_OTP_ERROR = "Invalid or expired verification code."
 FORGOT_PASSWORD_MESSAGE = (
     "If that email is registered, a verification code has been sent."
@@ -96,6 +111,14 @@ login_email_failure_limiter = RedisSlidingWindowLimiter(
 login_ip_failure_limiter = RedisSlidingWindowLimiter(
     "login-ip",
     ((LOGIN_IP_FAILED_LIMIT, LOGIN_FAILED_WINDOW_SECONDS),),
+)
+auth_ip_limiter = RedisSlidingWindowLimiter(
+    "auth-ip",
+    ((AUTH_IP_RATE_LIMIT, AUTH_IP_RATE_WINDOW_SECONDS),),
+)
+password_verify_limiter = RedisSlidingWindowLimiter(
+    "password-verify",
+    ((PASSWORD_VERIFY_FAILED_LIMIT, PASSWORD_VERIFY_WINDOW_SECONDS),),
 )
 
 otp_send_limiter = RedisSlidingWindowLimiter(
@@ -127,11 +150,28 @@ class OtpRateLimited(Exception):
 
 
 def _rate_limit_key(email: str) -> str:
-    return email.strip()
+    # Lowercase rate-limit keys so case variations cannot bypass per-account
+    # limits, while keeping account lookups exact.
+    return email.strip().lower()
 
 
 def _email_change_key(user_id: int, email: str) -> str:
-    return f"{user_id}:{email}"
+    return f"{user_id}:{email.strip().lower()}"
+
+
+def _ip_rate_limit_error(
+    client_ip: str | None,
+    action: str,
+) -> Dict[str, object] | None:
+    if not client_ip:
+        return None
+    wait = auth_ip_limiter.hit(_rate_limit_key(client_ip))
+    if wait:
+        return {
+            "error": f"Too many {action}. Try again in {_wait_text(wait)}.",
+            "retryAfter": int(wait + 0.999),
+        }
+    return None
 
 
 def _wait_text(seconds: float) -> str:
@@ -162,14 +202,8 @@ def send_verification_mail(
     # Generate ONE OTP
     otp_data = create_verification_otp(expires_minutes)
 
-    # Email the matching plain OTP
-    send_verification_email(
-        user_email=user_email,
-        plain_otp=otp_data["plain_otp"],
-        expires_minutes=expires_minutes,
-    )
-
-    # Save its hash and timestamps to the database
+    # Persist the new hash BEFORE emailing so any previous code is immediately
+    # invalidated and an unstored code is never emailed.
     save_otp(
         email=user_email,
         hash_otp=otp_data["hashed_otp"],
@@ -177,6 +211,22 @@ def send_verification_mail(
         expired_at=otp_data["expired_at"],
         total_attempts=OTP_MAX_ATTEMPTS,
     )
+
+    try:
+        send_verification_email(
+            user_email=user_email,
+            plain_otp=otp_data["plain_otp"],
+            expires_minutes=expires_minutes,
+        )
+    except Exception:
+        try:
+            clear_otp(user_email)
+        except Exception:
+            logger.exception(
+                "Could not clear OTP after email send failure for %s",
+                user_email,
+            )
+        raise
 
 
 def check_otp(email: str, otp: str) -> str | None:
@@ -230,7 +280,14 @@ def _reset_otp_error(email: str, otp: str) -> str | None:
     return RESET_OTP_ERROR
 
 
-def register_user(user_data: UserRegister) -> Dict[str, str]:
+def register_user(
+    user_data: UserRegister,
+    client_ip: str | None = None,
+) -> Dict[str, object]:
+    ip_limited = _ip_rate_limit_error(client_ip, "registration attempts")
+    if ip_limited:
+        return ip_limited
+
     email = user_data.email.strip()
     username = user_data.username.strip()
 
@@ -301,9 +358,15 @@ def login_user(user: UserLogin, client_ip: str | None = None) -> Dict[str, str]:
         }
 
     existing_user = get_user_by_email(email)
-    if not existing_user or not verify_password(
-        user.password, existing_user["password"]
-    ):
+    if existing_user is None:
+        # Run Argon2 against a dummy hash so unknown-email requests match the
+        # latency of wrong-password requests (prevents timing enumeration).
+        verify_password(user.password, get_dummy_password_hash())
+        password_valid = False
+    else:
+        password_valid = verify_password(user.password, existing_user["password"])
+
+    if not password_valid:
         login_email_failure_limiter.hit(email_key)
         login_ip_failure_limiter.hit(ip_key)
         return {"error": "Invalid email or password."}
@@ -375,13 +438,25 @@ def change_password(
     user_id: int,
     old_password: str,
     new_password: str,
-) -> Dict[str, str]:
+) -> Dict[str, object]:
+    pw_key = f"user:{user_id}"
+    wait = password_verify_limiter.retry_after(pw_key)
+    if wait:
+        return {
+            "error": (
+                "Too many failed password attempts. "
+                f"Try again in {_wait_text(wait)}."
+            ),
+            "retryAfter": int(wait + 0.999),
+        }
+
     user = get_user_by_id(user_id)
 
     if not user:
         return {"error": "User not found."}
 
     if not verify_password(old_password, user["password"]):
+        password_verify_limiter.hit(pw_key)
         return {"error": "Current password is incorrect."}
 
     token_version = update_user_password_by_id(
@@ -403,13 +478,25 @@ def request_email_change(
     user_id: int,
     new_email: str,
     current_password: str,
-) -> Dict[str, str]:
+) -> Dict[str, object]:
+    pw_key = f"user:{user_id}"
+    wait = password_verify_limiter.retry_after(pw_key)
+    if wait:
+        return {
+            "error": (
+                "Too many failed password attempts. "
+                f"Try again in {_wait_text(wait)}."
+            ),
+            "retryAfter": int(wait + 0.999),
+        }
+
     user = get_user_by_id(user_id)
 
     if not user:
         return {"error": "User not found."}
 
     if not verify_password(current_password, user["password"]):
+        password_verify_limiter.hit(pw_key)
         return {"error": "Current password is incorrect."}
 
     if new_email == user["email"]:
@@ -541,9 +628,16 @@ def cancel_email_change(user_id: int) -> Dict[str, str]:
     return {"message": "Email change cancelled."}
 
 
-def request_otp(email: str) -> Dict[str, str]:
+def request_otp(
+    email: str,
+    client_ip: str | None = None,
+) -> Dict[str, str]:
     """Send a reset code without revealing whether the account exists."""
     email = email.strip()
+
+    if client_ip:
+        if auth_ip_limiter.hit(_rate_limit_key(client_ip)):
+            return {"message": FORGOT_PASSWORD_MESSAGE}
 
     try:
         enforce_otp_send_limit(email)
@@ -564,8 +658,15 @@ def request_otp(email: str) -> Dict[str, str]:
     return {"message": FORGOT_PASSWORD_MESSAGE}
 
 
-def verify_reset_otp(email: str, otp: str) -> Dict[str, str]:
+def verify_reset_otp(
+    email: str,
+    otp: str,
+    client_ip: str | None = None,
+) -> Dict[str, str]:
     email = email.strip()
+
+    if client_ip and auth_ip_limiter.hit(_rate_limit_key(client_ip)):
+        return {"error": RESET_OTP_ERROR}
 
     error_check = _reset_otp_error(email, otp)
     if error_check:
@@ -574,7 +675,14 @@ def verify_reset_otp(email: str, otp: str) -> Dict[str, str]:
     return {"message": "Verification code accepted."}
 
 
-def resend_otp(email: str) -> Dict[str, str]:
+def resend_otp(
+    email: str,
+    client_ip: str | None = None,
+) -> Dict[str, object]:
+    ip_limited = _ip_rate_limit_error(client_ip, "verification requests")
+    if ip_limited:
+        return ip_limited
+
     email = email.strip()
 
     if get_user_otp(email) is None:
@@ -598,8 +706,23 @@ def resend_otp(email: str) -> Dict[str, str]:
     return {"message": "Verification code sent."}
 
 
-def verify_otp(email: str, otp: str) -> Dict[str, str]:
+def verify_otp(
+    email: str,
+    otp: str,
+    client_ip: str | None = None,
+) -> Dict[str, object]:
+    ip_limited = _ip_rate_limit_error(client_ip, "verification attempts")
+    if ip_limited:
+        return ip_limited
+
     email = email.strip()
+
+    wait = otp_verify_limiter.retry_after(_rate_limit_key(email))
+    if wait:
+        return {
+            "error": f"Too many failed attempts. Try again in {_wait_text(wait)}.",
+            "retryAfter": int(wait + 0.999),
+        }
 
     if not get_pending_user(email):
         return {"error": "No registration found for this email."}
@@ -629,8 +752,16 @@ def verify_otp(email: str, otp: str) -> Dict[str, str]:
     return {"message": "Email verified. You can now log in."}
 
 
-def reset_password(email: str, otp: str, new_password: str) -> Dict[str, str]:
+def reset_password(
+    email: str,
+    otp: str,
+    new_password: str,
+    client_ip: str | None = None,
+) -> Dict[str, str]:
     email = email.strip()
+
+    if client_ip and auth_ip_limiter.hit(_rate_limit_key(client_ip)):
+        return {"error": RESET_OTP_ERROR}
 
     error_check = _reset_otp_error(email, otp)
     if error_check:

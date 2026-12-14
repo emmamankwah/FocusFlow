@@ -743,6 +743,38 @@ class AuthFlowTests(unittest.TestCase):
             "Invalid or expired verification code.",
         )
 
+    def test_expired_pending_registration_releases_email_and_username(self):
+        email, username, first = self._register()
+        self.assertEqual(first.status_code, 200)
+
+        connection = database_connection()
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "UPDATE pending_users "
+                    "SET created_at = now() - interval '2 hours' "
+                    "WHERE email = %s",
+                    (email,),
+                )
+                cursor.execute(
+                    "UPDATE otp_table "
+                    "SET expired_at = now() - interval '1 hour' "
+                    "WHERE email = %s",
+                    (email,),
+                )
+            connection.commit()
+        finally:
+            connection.close()
+
+        second_email = _email()
+        self.emails.append(second_email)
+        reclaimed = self.client.post(
+            "/auth/register",
+            json=_payload(second_email, username),
+        )
+        self.assertEqual(reclaimed.status_code, 200)
+        self.assertNotIn("error", reclaimed.json())
+
 
 if __name__ == "__main__":
     unittest.main()

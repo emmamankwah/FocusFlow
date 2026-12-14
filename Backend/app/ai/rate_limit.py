@@ -7,7 +7,10 @@ import os
 from fastapi import Depends, HTTPException, Request
 
 from app.authentication.security.current_user import get_current_user_id
-from app.authentication.security.rate_limit import RedisSlidingWindowLimiter
+from app.authentication.security.rate_limit import (
+    RedisSlidingWindowLimiter,
+    extract_client_ip,
+)
 
 # Expensive model and embedding calls: allow a small burst, then throttle.
 AI_REQUEST_LIMIT = int(os.getenv("AI_RATE_LIMIT", "30"))
@@ -48,5 +51,6 @@ def ai_user_rate_limit(user_id: int = Depends(get_current_user_id)) -> int:
 
 def ai_client_rate_limit(request: Request) -> None:
     """Rate-limit an unauthenticated AI route by client address."""
-    host = request.client.host if request.client else "unknown"
+    peer = request.client.host if request.client else None
+    host = extract_client_ip(peer, request.headers.get("x-forwarded-for"))
     _enforce(f"ip:{host}")

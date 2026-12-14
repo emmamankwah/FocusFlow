@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import os
 import secrets
 from typing import Iterable
@@ -11,6 +12,84 @@ import redis
 from redis.exceptions import RedisError
 
 _rate_limiters: list["RedisSlidingWindowLimiter"] = []
+
+
+def _parse_trusted_proxies(raw: str | None) -> tuple[bool, tuple]:
+    """Parse TRUSTED_PROXY_IPS into (trust_any_proxy, networks)."""
+    if not raw:
+        return False, ()
+    entries = [part.strip() for part in raw.split(",") if part.strip()]
+    if "*" in entries:
+        return True, ()
+    networks = []
+    for entry in entries:
+        try:
+            networks.append(ipaddress.ip_network(entry, strict=False))
+        except ValueError:
+            continue
+    return False, tuple(networks)
+
+
+def _is_trusted_proxy(
+    ip_text: str,
+    trust_any: bool,
+    networks: tuple,
+) -> bool:
+    if trust_any:
+        return True
+    if not networks:
+        return False
+    try:
+        addr = ipaddress.ip_address(ip_text)
+    except ValueError:
+        return False
+    return any(addr in net for net in networks)
+
+
+def extract_client_ip(
+    peer_host: str | None,
+    forwarded_for: str | None = None,
+    *,
+    trusted_proxies_env: str | None = None,
+) -> str:
+    """Resolve the caller IP without letting untrusted clients spoof headers.
+
+    ``X-Forwarded-For`` is only consulted when the direct peer is configured in
+    ``TRUSTED_PROXY_IPS`` (comma-separated IPs/CIDRs, or ``*`` behind a single
+    managed proxy). Walking from right to left returns the rightmost untrusted
+    hop so client-injected leftmost entries cannot bypass IP rate limits.
+    """
+    peer = (peer_host or "").strip() or "unknown"
+    raw_trusted = (
+        os.getenv("TRUSTED_PROXY_IPS", "")
+        if trusted_proxies_env is None
+        else trusted_proxies_env
+    )
+    trust_any, networks = _parse_trusted_proxies(raw_trusted)
+    if not forwarded_for or not _is_trusted_proxy(peer, trust_any, networks):
+        return peer
+
+    hops: list[str] = []
+    for raw_hop in forwarded_for.split(","):
+        candidate = raw_hop.strip()
+        try:
+            ipaddress.ip_address(candidate)
+        except ValueError:
+            continue
+        hops.append(candidate)
+
+    if not hops:
+        return peer
+
+    if trust_any:
+        # Behind a single trusted reverse proxy, the proxy appends the real
+        # client address as the rightmost hop.
+        return hops[-1]
+
+    for hop in reversed(hops):
+        if not _is_trusted_proxy(hop, False, networks):
+            return hop
+    return hops[0]
 
 
 class RateLimitUnavailable(RuntimeError):

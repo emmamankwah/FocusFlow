@@ -47,6 +47,8 @@ def bypass_rate_limiters():
     with (
         mock.patch.object(_svc, "login_email_failure_limiter", free_stub),
         mock.patch.object(_svc, "login_ip_failure_limiter",   free_stub),
+        mock.patch.object(_svc, "auth_ip_limiter",            free_stub),
+        mock.patch.object(_svc, "password_verify_limiter",    free_stub),
         mock.patch.object(_svc, "otp_send_limiter",            free_stub),
         mock.patch.object(_svc, "otp_verify_limiter",          free_stub),
         mock.patch.object(_svc, "email_change_send_limiter",   cooldown_stub),

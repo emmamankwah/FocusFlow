@@ -100,7 +100,7 @@ class UserRegister(PasswordValidation):
 
 class ResetPassword(PasswordValidation):
     email: TrimmedEmail = Field(min_length=1, max_length=255)
-    otp: StrippedStr = Field(min_length=1)
+    otp: StrippedStr = Field(min_length=1, max_length=16)
     newPassword: str
 
 
@@ -117,7 +117,7 @@ class OtpRequest(BaseModel):
 
 class OtpVerification(BaseModel):
     email: TrimmedEmail = Field(min_length=1, max_length=255)
-    otp: StrippedStr = Field(min_length=1)
+    otp: StrippedStr = Field(min_length=1, max_length=16)
 
 
 class OtpResend(BaseModel):
@@ -142,7 +142,7 @@ class EmailChangeRequest(BaseModel):
 
 
 class EmailChangeVerification(BaseModel):
-    otp: StrippedStr = Field(min_length=1)
+    otp: StrippedStr = Field(min_length=1, max_length=16)
 
 
 class TokenResponse(BaseModel):

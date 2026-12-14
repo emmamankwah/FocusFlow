@@ -16,7 +16,10 @@ def get_current_user_id(
     if credentials is None:
         raise HTTPException(status_code=401, detail="Not authenticated.")
 
-    claims = decode_access_token(credentials.credentials)
+    try:
+        claims = decode_access_token(credentials.credentials)
+    except RuntimeError:
+        raise HTTPException(status_code=503, detail="Authentication unavailable.")
     if claims is None:
         raise HTTPException(status_code=401, detail="Invalid or expired token.")
 
@@ -24,14 +27,13 @@ def get_current_user_id(
         user_id = int(claims["sub"])
     except (KeyError, TypeError, ValueError):
         raise HTTPException(status_code=401, detail="Invalid token subject.")
+    if user_id <= 0:
+        raise HTTPException(status_code=401, detail="Invalid token subject.")
 
-    raw_version = claims.get("ver", 0)
-    try:
-        token_version = int(raw_version)
-    except (TypeError, ValueError):
+    raw_version = claims.get("ver")
+    if isinstance(raw_version, bool) or not isinstance(raw_version, int) or raw_version < 0:
         raise HTTPException(status_code=401, detail="Invalid token version.")
-    if token_version < 0:
-        raise HTTPException(status_code=401, detail="Invalid token version.")
+    token_version = raw_version
 
     try:
         current_version = get_token_version(user_id)
