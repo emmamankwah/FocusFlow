@@ -11,18 +11,21 @@ import {
   userInitials,
 } from '../Dashboard/data.js'
 import { usePlanner } from '@/lib/usePlanner'
+import { useRag } from '@/lib/useRag'
+import {
+  RAG_ALL_ACCEPT,
+  RAG_DOCUMENT_ACCEPT,
+  RAG_IMAGE_ACCEPT,
+  validateRagFile,
+} from '@/lib/ragApi'
 import { blocksForDay, toNotes, toRisks, toScheduleTasks } from '../Dashboard/plannerView.js'
 import { buildPlannerContext, sendPlannerMessage } from '@/lib/ai'
 import { getSessionUser } from '@/lib/authApi'
 import { useTheme } from '@/lib/theme'
 import {
   BrandMark,
-  BTN,
-  BTN_PRIMARY,
   LogoutButton,
   MenuIcon,
-  SectionLabel,
-  SparkIcon,
   ThemeSwitcher,
   cx,
 } from '../Dashboard/ui.jsx'
@@ -31,7 +34,8 @@ import { ChatSection } from '../Dashboard/ChatNotes.jsx'
 const initialChat = (name) => [
   {
     role: 'ai',
-    text: `Hi ${name}. Ask me what to focus on next, why a deadline is risky, or whether your workload is too heavy.`,
+    mode: 'planner',
+    text: `Hi ${name}. Ask me what to focus on next, why a deadline is risky, or switch to Documents to ask questions grounded in your uploaded notes.`,
   },
 ]
 
@@ -150,21 +154,39 @@ export default function AiPlanner() {
   const today = useMemo(() => new Date(), [])
   const user = useMemo(() => getSessionUser(), [])
   const [theme, setTheme] = useTheme()
-  const [board, setBoard] = useState(() => loadBoard(today))
+  const [board] = useState(() => loadBoard(today))
   const planner = usePlanner()
-  const [active, setActive] = useState('ai-top')
+  const rag = useRag()
+  const active = 'ai-top'
   const [navOpen, setNavOpen] = useState(false)
   const [toast, setToast] = useState('')
   const toastTimer = useRef(null)
+  const fileInputRef = useRef(null)
 
   const openNav = useCallback(() => setNavOpen(true), [])
   const closeNav = useCallback(() => setNavOpen(false), [])
 
+  const [chatMode, setChatMode] = useState('planner')
+  const [selectedDocIds, setSelectedDocIds] = useState([])
+  const [noteFormOpen, setNoteFormOpen] = useState(false)
   const [chat, setChat] = useState(() => initialChat(userFirstName(user)))
   const [chatInput, setChatInput] = useState('')
   const [chatPending, setChatPending] = useState(false)
-  const chatTimer = useRef(null)
   const chatLogRef = useRef(null)
+
+  const readyDocuments = useMemo(
+    () => rag.documents.filter((doc) => doc.status === 'ready'),
+    [rag.documents],
+  )
+  const readyDocIds = useMemo(
+    () => new Set(readyDocuments.map((doc) => doc.id)),
+    [readyDocuments],
+  )
+  const activeSelectedDocIds = useMemo(
+    () => selectedDocIds.filter((id) => readyDocIds.has(id)),
+    [selectedDocIds, readyDocIds],
+  )
+  const isPending = chatPending || rag.isQuerying
 
   const plannerPlan = planner.plan
   const risks = useMemo(() => toRisks(plannerPlan), [plannerPlan])
@@ -197,19 +219,156 @@ export default function AiPlanner() {
   }, [board, today])
 
   useEffect(() => () => clearTimeout(toastTimer.current), [])
-  useEffect(() => () => clearTimeout(chatTimer.current), [])
 
   useEffect(() => {
     const el = chatLogRef.current
     if (el) el.scrollTop = el.scrollHeight
-  }, [chat])
+  }, [chat, isPending])
+
+  const handleToggleSelectDoc = useCallback((docId) => {
+    setSelectedDocIds((prev) =>
+      prev.includes(docId) ? prev.filter((id) => id !== docId) : [...prev, docId],
+    )
+  }, [])
+
+  const handleClearSelectedDocs = useCallback(() => {
+    setSelectedDocIds([])
+  }, [])
+
+  const handleTriggerUpload = useCallback(
+    (kind = 'all') => {
+      const input = fileInputRef.current
+      if (!input || rag.isUploading) return
+      input.accept =
+        kind === 'document'
+          ? RAG_DOCUMENT_ACCEPT
+          : kind === 'image'
+            ? RAG_IMAGE_ACCEPT
+            : RAG_ALL_ACCEPT
+      input.click()
+    },
+    [rag.isUploading],
+  )
+
+  const handleFileChange = useCallback(
+    async (event) => {
+      const file = event.target.files?.[0]
+      event.target.value = ''
+      if (!file) return
+
+      const validationError = validateRagFile(file)
+      if (validationError) {
+        showToast(validationError)
+        return
+      }
+
+      try {
+        const doc = await rag.uploadDocument({ file })
+        const chunkSuffix =
+          typeof doc?.chunkCount === 'number' && doc.chunkCount > 0
+            ? ` (${doc.chunkCount} ${doc.chunkCount === 1 ? 'chunk' : 'chunks'})`
+            : ''
+        showToast(`Indexed "${doc?.title || file.name}"${chunkSuffix}`)
+        setChatMode('documents')
+      } catch (err) {
+        showToast(err?.message || 'Could not upload document.')
+      }
+    },
+    [rag.uploadDocument, showToast],
+  )
+
+  const handleOpenNoteForm = useCallback(() => {
+    setNoteFormOpen(true)
+  }, [])
+
+  const handleCreateTextNote = useCallback(
+    async ({ title, content }) => {
+      const doc = await rag.createTextDocument({ title, content })
+      showToast(`Saved & indexed "${doc?.title || title}"`)
+      setChatMode('documents')
+      return doc
+    },
+    [rag.createTextDocument, showToast],
+  )
+
+  const handleDeleteDocument = useCallback(
+    async (docId, title) => {
+      try {
+        await rag.deleteDocument(docId)
+        setSelectedDocIds((prev) => prev.filter((id) => id !== docId))
+        showToast(`Deleted "${title || 'document'}"`)
+      } catch (err) {
+        showToast(err?.message || 'Could not delete document.')
+      }
+    },
+    [rag.deleteDocument, showToast],
+  )
 
   const ask = useCallback(
     async (raw) => {
       const question = raw.trim()
-      if (!question || chatPending) return
+      if (!question || isPending) return
 
-      const nextMessages = [...chat, { role: 'user', text: question }]
+      if (chatMode === 'documents') {
+        setChat((prev) => [
+          ...prev,
+          { role: 'user', mode: 'documents', text: question },
+        ])
+
+        if (!rag.isLoading && readyDocuments.length === 0) {
+          setChat((prev) => [
+            ...prev,
+            {
+              role: 'ai',
+              mode: 'documents',
+              text: 'Upload a document or paste a note first, then ask a question grounded in your files.',
+            },
+          ])
+          return
+        }
+
+        setChatPending(true)
+        try {
+          const data = await rag.queryDocuments({
+            query: question,
+            documentIds:
+              activeSelectedDocIds.length > 0 ? activeSelectedDocIds : undefined,
+          })
+          const reply =
+            typeof data?.reply === 'string' && data.reply.trim()
+              ? data.reply.trim()
+              : "I couldn't find sufficient information in the available documents to answer this question accurately."
+          setChat((prev) => [
+            ...prev,
+            {
+              role: 'ai',
+              mode: 'documents',
+              text: reply,
+              sources: Array.isArray(data?.sources) ? data.sources : [],
+            },
+          ])
+        } catch (err) {
+          setChat((prev) => [
+            ...prev,
+            {
+              role: 'ai',
+              mode: 'documents',
+              error: true,
+              text:
+                err?.message ||
+                'Could not search your documents. Check that the backend is running, then try again.',
+            },
+          ])
+        } finally {
+          setChatPending(false)
+        }
+        return
+      }
+
+      const nextMessages = [
+        ...chat,
+        { role: 'user', mode: 'planner', text: question },
+      ]
       setChat(nextMessages)
       setChatPending(true)
 
@@ -222,114 +381,80 @@ export default function AiPlanner() {
       })
 
       try {
-        const reply = await sendPlannerMessage(nextMessages, context)
-        setChat((prev) => [...prev, { role: 'ai', text: reply }])
-      } catch {
+        const plannerHistory = nextMessages.filter(
+          (message) => message.mode !== 'documents',
+        )
+        const reply = await sendPlannerMessage(plannerHistory, context)
+        setChat((prev) => [...prev, { role: 'ai', mode: 'planner', text: reply }])
+      } catch (err) {
         setChat((prev) => [
           ...prev,
           {
             role: 'ai',
+            mode: 'planner',
             error: true,
-            text: 'I could not reach the AI service. Check that the backend is running, then try again.',
+            text:
+              err?.message ||
+              'I could not reach the AI service. Check that the backend is running, then try again.',
           },
         ])
       } finally {
         setChatPending(false)
       }
     },
-    [allTasks, chat, chatPending, risks, score, today],
+    [
+      activeSelectedDocIds,
+      allTasks,
+      chat,
+      chatMode,
+      isPending,
+      rag.isLoading,
+      rag.queryDocuments,
+      readyDocuments.length,
+      risks,
+      score,
+      today,
+    ],
   )
 
   function handleSend(event) {
     event.preventDefault()
-    if (!chatInput.trim() || chatPending) return
+    if (!chatInput.trim() || isPending) return
     ask(chatInput)
     setChatInput('')
   }
 
-  function handleAttach(type) {
-    if (type === 'image') {
-      showToast('Image upload coming soon (demo)')
-      setChat((prev) => [
-        ...prev,
-        { role: 'user', text: '[Attached image]' },
-      ])
-      clearTimeout(chatTimer.current)
-      chatTimer.current = setTimeout(() => {
-        setChat((prev) => [...prev, { role: 'ai', text: 'I can see the image. Share details and I’ll factor it into your plan.' }])
-      }, 360)
-      return
-    }
-    if (type === 'document') {
-      showToast('Document attached (demo)')
-      setChat((prev) => [
-        ...prev,
-        { role: 'user', text: '[Attached document]' },
-      ])
-      clearTimeout(chatTimer.current)
-      chatTimer.current = setTimeout(() => {
-        setChat((prev) => [...prev, { role: 'ai', text: 'Got the document. I’ll extract key deadlines/tasks and suggest next steps.' }])
-      }, 360)
-      return
-    }
-    showToast('Files attached (demo)')
-    setChat((prev) => [
-      ...prev,
-      { role: 'user', text: '[Attached file]' },
-    ])
-    clearTimeout(chatTimer.current)
-    chatTimer.current = setTimeout(() => {
-      setChat((prev) => [...prev, { role: 'ai', text: 'Files received. Tell me what you’d like me to do with them.' }])
-    }, 360)
-  }
-
-  function handleVoice() {
-    showToast('Voice input (demo)')
-    setChat((prev) => [
-      ...prev,
-      { role: 'user', text: '[Voice message]' },
-    ])
-    clearTimeout(chatTimer.current)
-    chatTimer.current = setTimeout(() => {
-      setChat((prev) => [...prev, { role: 'ai', text: 'I heard you. Want me to prioritize based on your current plan?' }])
-    }, 360)
-  }
-
-  function handleDeepSearch() {
-    showToast('Deep search started (demo)')
-    setChat((prev) => [
-      ...prev,
-      { role: 'user', text: '[Deep search requested]' },
-    ])
-    clearTimeout(chatTimer.current)
-    chatTimer.current = setTimeout(() => {
-      setChat((prev) => [...prev, { role: 'ai', text: 'Running a deeper search across your plan, deadlines, and suggestions to find the best next action.' }])
-    }, 360)
-  }
-
-  function handleWebSearch() {
-    showToast('Web search enabled (demo)')
-    setChat((prev) => [
-      ...prev,
-      { role: 'user', text: '[Web search requested]' },
-    ])
-    clearTimeout(chatTimer.current)
-    chatTimer.current = setTimeout(() => {
-      setChat((prev) => [...prev, { role: 'ai', text: 'I’ll look for relevant resources online and summarize actionable results for your plan.' }])
-    }, 360)
-  }
-
-  function handleSearchPriorities() {
-    showToast('Searching priorities (demo)')
-    setChat((prev) => [
-      ...prev,
-      { role: 'user', text: '[Search priorities]' },
-    ])
-    clearTimeout(chatTimer.current)
-    chatTimer.current = setTimeout(() => {
-      setChat((prev) => [...prev, { role: 'ai', text: 'Priorities ranked by urgency/risk: focus on your highest-risk deadline first, then quick wins.' }])
-    }, 360)
-  }
+  const documentsProps = useMemo(
+    () => ({
+      documents: rag.documents,
+      selectedDocIds: activeSelectedDocIds,
+      onToggleSelectDoc: handleToggleSelectDoc,
+      onClearSelectedDocs: handleClearSelectedDocs,
+      onCreateTextNote: handleCreateTextNote,
+      onDeleteDocument: handleDeleteDocument,
+      onRetryLoad: rag.refetch,
+      isLoading: rag.isLoading,
+      isUploading: rag.isUploading,
+      deletingId: rag.deletingId,
+      error: rag.error,
+      noteFormOpen,
+      onToggleNoteForm: setNoteFormOpen,
+    }),
+    [
+      activeSelectedDocIds,
+      handleClearSelectedDocs,
+      handleCreateTextNote,
+      handleDeleteDocument,
+      handleToggleSelectDoc,
+      noteFormOpen,
+      rag.deletingId,
+      rag.documents,
+      rag.error,
+      rag.isLoading,
+      rag.isUploading,
+      rag.refetch,
+    ],
+  )
 
   return (
     <div
@@ -376,6 +501,15 @@ export default function AiPlanner() {
           />
 
           <main className="ff-main flex min-h-0 min-w-0 flex-1 flex-col">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept={RAG_ALL_ACCEPT}
+              onChange={handleFileChange}
+              tabIndex={-1}
+              aria-hidden="true"
+              className="sr-only"
+            />
             <ChatSection
               messages={chat}
               chatInput={chatInput}
@@ -383,13 +517,13 @@ export default function AiPlanner() {
               onSend={handleSend}
               onAsk={ask}
               logRef={chatLogRef}
-              pending={chatPending}
+              pending={isPending}
               variant="full"
-              onAttach={handleAttach}
-              onVoice={handleVoice}
-              onDeepSearch={handleDeepSearch}
-              onWebSearch={handleWebSearch}
-              onSearchPriorities={handleSearchPriorities}
+              chatMode={chatMode}
+              onChatModeChange={setChatMode}
+              onTriggerUpload={handleTriggerUpload}
+              onOpenNoteForm={handleOpenNoteForm}
+              documentsProps={documentsProps}
             />
           </main>
         </div>
