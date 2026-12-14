@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
+  BTN,
   BTN_PRIMARY,
   BTN_QUIET,
   Panel,
@@ -10,37 +11,19 @@ import {
 const CHAT_FIELD =
   'min-w-0 flex-1 rounded-xl border border-line bg-canvas/60 px-3 py-2 text-[0.84rem] text-ink placeholder:text-dim outline-none transition focus:border-amber/60 focus:ring-4 focus:ring-amber/10'
 
-const quickPrompts = [
+const PLANNER_QUICK_PROMPTS = [
   'What should I focus on next?',
-  'Why is the lab report at risk?',
+  'Which deadline is most at risk?',
   'Is my workload too heavy?',
   'Re-plan my week',
 ]
 
-const CAPABILITIES = [
-  'Plan your day and week around deadlines',
-  'Explain risks and suggest fixes',
-  'Balance workload and burnout',
-  'Suggest free slots and focus blocks',
-  'Answer questions about your current plan',
+const DOCUMENT_QUICK_PROMPTS = [
+  'Summarize my uploaded documents',
+  'What deadlines or dates are mentioned?',
+  'List the key topics to study',
+  'What action items should I prioritize?',
 ]
-
-function PaperclipIcon({ className = '' }) {
-  return (
-    <svg viewBox="0 0 16 16" aria-hidden="true" className={className} fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6">
-      <path d="M11.2 7.3 6.9 11.6a2 2 0 0 1-2.8-2.8L8.4 4.5a3 3 0 0 1 4.2 4.2L8.1 13a4 4 0 0 1-5.7-5.7l4.7-4.7" />
-    </svg>
-  )
-}
-
-function MicIcon({ className = '' }) {
-  return (
-    <svg viewBox="0 0 16 16" aria-hidden="true" className={className} fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6">
-      <rect x="6" y="2" width="4" height="7" rx="2" />
-      <path d="M4 7a4 4 0 0 0 8 0M8 11v3" />
-    </svg>
-  )
-}
 
 function ImageIcon({ className = '' }) {
   return (
@@ -61,6 +44,15 @@ function FileIcon({ className = '' }) {
   )
 }
 
+function NoteIcon({ className = '' }) {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true" className={className} fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6">
+      <path d="M3.5 3.5h9a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1Z" />
+      <path d="M5.5 6.5h5M5.5 9.5h3.5" />
+    </svg>
+  )
+}
+
 function PlusIcon({ className = '' }) {
   return (
     <svg viewBox="0 0 16 16" aria-hidden="true" className={className} fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8">
@@ -69,37 +61,34 @@ function PlusIcon({ className = '' }) {
   )
 }
 
-function SearchIcon({ className = '' }) {
+function TrashIcon({ className = '' }) {
   return (
     <svg viewBox="0 0 16 16" aria-hidden="true" className={className} fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6">
-      <circle cx="7" cy="7" r="4" />
-      <path d="m10.5 10.5 3 3" />
+      <path d="M3 4.5h10M6 4.5V3h4v1.5M5 4.5l.5 8.5h5l.5-8.5" />
     </svg>
   )
 }
 
-function GlobeIcon({ className = '' }) {
+function UploadIcon({ className = '' }) {
   return (
     <svg viewBox="0 0 16 16" aria-hidden="true" className={className} fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6">
-      <circle cx="8" cy="8" r="5.5" />
-      <path d="M2.5 8h11M8 2.5a12 12 0 0 1 0 11M8 2.5a12 12 0 0 0 0 11" />
+      <path d="M8 10.5V3M5 6l3-3 3 3M3 12.5h10" />
     </svg>
   )
 }
 
-function ListIcon({ className = '' }) {
-  return (
-    <svg viewBox="0 0 16 16" aria-hidden="true" className={className} fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6">
-      <path d="M5 4h8M5 8h8M5 12h8M3 4h.01M3 8h.01M3 12h.01" />
-    </svg>
-  )
+function formatBytes(bytes) {
+  if (typeof bytes !== 'number' || Number.isNaN(bytes) || bytes < 0) return ''
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
-function TypingBubble() {
+function TypingBubble({ label = 'Assistant is thinking' }) {
   return (
     <div
       role="status"
-      aria-label="Assistant is thinking"
+      aria-label={label}
       className="mr-auto flex w-fit items-center gap-1.5 rounded-xl rounded-tl-sm border border-line bg-deck px-3.5 py-2.5"
     >
       <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-dim" />
@@ -115,6 +104,357 @@ function TypingBubble() {
   )
 }
 
+function SourcesList({ sources }) {
+  const [expanded, setExpanded] = useState(false)
+  if (!Array.isArray(sources) || sources.length === 0) return null
+
+  return (
+    <div className="mt-2.5 border-t border-line/70 pt-2">
+      <button
+        type="button"
+        onClick={() => setExpanded((open) => !open)}
+        aria-expanded={expanded}
+        className="flex w-full items-center justify-between gap-2 text-left font-mono text-[0.58rem] tracking-[0.12em] text-amber uppercase transition hover:text-ink"
+      >
+        <span>
+          Sources ({sources.length})
+        </span>
+        <span>{expanded ? 'Hide' : 'Show'}</span>
+      </button>
+
+      {expanded ? (
+        <ul className="mt-2 space-y-1.5">
+          {sources.map((source, idx) => (
+            <li
+              key={`${source.documentId}-${source.chunkIndex}-${idx}`}
+              className="rounded-lg border border-line/70 bg-surface/75 px-2.5 py-2 text-[0.74rem]"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-ink">
+                  [{idx + 1}] {source.title}
+                </span>
+                <span className="font-mono text-[0.54rem] tracking-[0.08em] text-dim uppercase">
+                  Chunk #{source.chunkIndex + 1}
+                  {typeof source.score === 'number' && ` · ${Math.round(source.score * 100)}%`}
+                </span>
+              </div>
+              {source.snippet && (
+                <p className="mt-1 line-clamp-3 text-[0.72rem] leading-snug text-dim">
+                  {source.snippet}
+                </p>
+              )}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <div className="mt-1.5 flex flex-wrap gap-1">
+          {sources.map((source, idx) => (
+            <span
+              key={`${source.documentId}-${source.chunkIndex}-${idx}`}
+              className="inline-flex items-center gap-1 rounded-md border border-line/70 bg-surface/70 px-1.5 py-0.5 font-mono text-[0.56rem] text-dim"
+            >
+              <span className="text-amber">[{idx + 1}]</span>
+              <span className="max-w-[160px] truncate">{source.title}</span>
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function MessageBubble({ message, compact = false }) {
+  const isUser = message.role === 'user'
+  return (
+    <div
+      className={cx(
+        'rounded-xl px-3.5 py-2.5 leading-relaxed',
+        compact ? 'max-w-[92%] text-[0.8rem]' : 'max-w-[92%] text-[0.84rem] sm:max-w-[82%]',
+        isUser
+          ? 'ml-auto rounded-tr-sm bg-amber text-white'
+          : message.error
+            ? 'mr-auto rounded-tl-sm border border-coral/35 bg-coral/10 text-ink'
+            : 'mr-auto rounded-tl-sm border border-line bg-deck text-ink',
+      )}
+    >
+      {!isUser && message.mode === 'documents' && !message.error && (
+        <div className="mb-1 font-mono text-[0.54rem] tracking-[0.12em] text-amber uppercase">
+          Grounded in documents
+        </div>
+      )}
+      <div className="whitespace-pre-wrap break-words">{message.text}</div>
+      {!isUser && <SourcesList sources={message.sources} />}
+    </div>
+  )
+}
+
+const STATUS_BADGE = {
+  ready: 'border-cyan/30 bg-cyan/10 text-cyan',
+  processing: 'border-amber/30 bg-amber/10 text-amber',
+  failed: 'border-coral/30 bg-coral/10 text-coral',
+}
+
+function DocumentsPanel({
+  documents = [],
+  selectedDocIds = [],
+  onToggleSelectDoc,
+  onClearSelectedDocs,
+  onTriggerUpload,
+  onCreateTextNote,
+  onDeleteDocument,
+  onRetryLoad,
+  isLoading = false,
+  isUploading = false,
+  deletingId = null,
+  error = null,
+  noteFormOpen = false,
+  onToggleNoteForm,
+  className = '',
+}) {
+  const [noteTitle, setNoteTitle] = useState('')
+  const [noteContent, setNoteContent] = useState('')
+  const [noteError, setNoteError] = useState('')
+  const titleInputRef = useRef(null)
+
+  useEffect(() => {
+    if (noteFormOpen) {
+      titleInputRef.current?.focus()
+    }
+  }, [noteFormOpen])
+
+  const readyCount = documents.filter((doc) => doc.status === 'ready').length
+
+  async function handleSubmitNote(event) {
+    event.preventDefault()
+    const trimmedTitle = noteTitle.trim()
+    const trimmedContent = noteContent.trim()
+    if (!trimmedTitle) {
+      setNoteError('Give this note a title.')
+      titleInputRef.current?.focus()
+      return
+    }
+    if (!trimmedContent) {
+      setNoteError('Paste or type some study notes first.')
+      return
+    }
+    setNoteError('')
+    try {
+      await onCreateTextNote?.({ title: trimmedTitle, content: trimmedContent })
+      setNoteTitle('')
+      setNoteContent('')
+      onToggleNoteForm?.(false)
+    } catch (err) {
+      setNoteError(err?.message || 'Could not save the note.')
+    }
+  }
+
+  return (
+    <Panel
+      id="sec-documents"
+      title="Documents"
+      hint={
+        isLoading
+          ? 'Loading…'
+          : readyCount > 0
+            ? `${readyCount} ready`
+            : 'No documents'
+      }
+      action={
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => onTriggerUpload?.('all')}
+            disabled={isUploading}
+            className={cx(BTN, 'px-2.5 py-1 text-[0.72rem]')}
+          >
+            <UploadIcon className="h-3.5 w-3.5" />
+            {isUploading ? 'Indexing…' : 'Upload'}
+          </button>
+          <button
+            type="button"
+            onClick={() => onToggleNoteForm?.(!noteFormOpen)}
+            aria-expanded={noteFormOpen}
+            className={cx(BTN_QUIET, 'border border-line px-2 py-1 text-[0.7rem]')}
+          >
+            {noteFormOpen ? 'Close' : 'Paste note'}
+          </button>
+        </div>
+      }
+      className={cx('flex min-h-0 flex-1 flex-col', className)}
+    >
+      {noteFormOpen && (
+        <form
+          onSubmit={handleSubmitNote}
+          className="mb-3 space-y-2 rounded-xl border border-line/80 bg-deck/45 p-3"
+        >
+          <label className="grid gap-1 text-[0.74rem] text-ink">
+            <span className="font-medium">Note title</span>
+            <input
+              ref={titleInputRef}
+              value={noteTitle}
+              onChange={(e) => {
+                setNoteTitle(e.target.value)
+                if (noteError) setNoteError('')
+              }}
+              placeholder="e.g. Week 6 Lecture Notes"
+              maxLength={200}
+              disabled={isUploading}
+              className="h-8 rounded-lg border border-line bg-surface px-2.5 text-[0.78rem] text-ink outline-none focus:border-amber/60 focus:ring-2 focus:ring-amber/20"
+            />
+          </label>
+          <label className="grid gap-1 text-[0.74rem] text-ink">
+            <span className="font-medium">Content</span>
+            <textarea
+              value={noteContent}
+              onChange={(e) => {
+                setNoteContent(e.target.value)
+                if (noteError) setNoteError('')
+              }}
+              rows={4}
+              placeholder="Paste syllabus text, assignment brief, or study notes…"
+              disabled={isUploading}
+              className="rounded-lg border border-line bg-surface px-2.5 py-2 text-[0.78rem] text-ink outline-none focus:border-amber/60 focus:ring-2 focus:ring-amber/20"
+            />
+          </label>
+          {noteError && (
+            <p role="alert" className="text-[0.72rem] text-coral">
+              {noteError}
+            </p>
+          )}
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => onToggleNoteForm?.(false)}
+              className={BTN_QUIET}
+              disabled={isUploading}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={isUploading}
+              className={cx(BTN_PRIMARY, 'px-2.5 py-1 text-[0.72rem]')}
+            >
+              {isUploading ? 'Saving…' : 'Save & index'}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {error && (
+        <div
+          role="alert"
+          className="mb-3 flex items-center justify-between gap-2 rounded-xl border border-coral/30 bg-coral/10 px-3 py-2 text-[0.74rem] text-coral"
+        >
+          <span className="min-w-0 flex-1">{error.message || 'Could not load documents.'}</span>
+          {onRetryLoad && (
+            <button
+              type="button"
+              onClick={onRetryLoad}
+              className="shrink-0 font-mono text-[0.6rem] tracking-[0.1em] uppercase underline"
+            >
+              Retry
+            </button>
+          )}
+        </div>
+      )}
+
+      {selectedDocIds.length > 0 && (
+        <div className="mb-2.5 flex items-center justify-between gap-2 rounded-lg border border-amber/30 bg-amber/10 px-2.5 py-1.5 text-[0.72rem] text-ink">
+          <span>
+            Filtering Q&amp;A to <b>{selectedDocIds.length}</b> selected
+          </span>
+          <button
+            type="button"
+            onClick={onClearSelectedDocs}
+            className="font-mono text-[0.58rem] tracking-[0.1em] text-amber uppercase hover:underline"
+          >
+            All docs
+          </button>
+        </div>
+      )}
+
+      <div className="ffd-chat-log min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
+        {!isLoading && documents.length === 0 && !error && (
+          <div className="rounded-xl border border-dashed border-line/80 bg-deck/25 px-3 py-4 text-center">
+            <p className="text-[0.78rem] font-medium text-ink">No documents uploaded yet</p>
+            <p className="mt-1 text-[0.72rem] leading-snug text-dim">
+              Upload a PDF, DOCX, TXT, MD, or PNG/JPG image (OCR), or paste study notes to ask grounded questions.
+            </p>
+          </div>
+        )}
+
+        {documents.map((doc) => {
+          const isReady = doc.status === 'ready'
+          const isSelected = selectedDocIds.includes(doc.id)
+          const isDeleting = deletingId === doc.id
+          const sizeLabel = formatBytes(doc.sizeBytes)
+
+          return (
+            <div
+              key={doc.id}
+              className={cx(
+                'flex items-start gap-2 rounded-xl border px-2.5 py-2 transition',
+                isSelected
+                  ? 'border-amber/50 bg-amber/10'
+                  : 'border-line/70 bg-deck/35 hover:border-line',
+              )}
+            >
+              <input
+                type="checkbox"
+                checked={isSelected}
+                disabled={!isReady}
+                onChange={() => onToggleSelectDoc?.(doc.id)}
+                aria-label={`Scope document Q&A to ${doc.title}`}
+                className="mt-1 h-3.5 w-3.5 shrink-0 accent-amber disabled:opacity-40"
+              />
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="truncate text-[0.78rem] font-semibold text-ink">
+                    {doc.title}
+                  </span>
+                  <span
+                    className={cx(
+                      'rounded-md border px-1.5 py-0.5 font-mono text-[0.52rem] tracking-[0.08em] uppercase',
+                      STATUS_BADGE[doc.status] || 'border-line text-dim',
+                    )}
+                  >
+                    {doc.status}
+                  </span>
+                </div>
+                <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[0.56rem] text-dim">
+                  {doc.filename && <span className="max-w-[140px] truncate">{doc.filename}</span>}
+                  {sizeLabel && <span>{sizeLabel}</span>}
+                  {typeof doc.chunkCount === 'number' && doc.chunkCount > 0 && (
+                    <span>{doc.chunkCount} {doc.chunkCount === 1 ? 'chunk' : 'chunks'}</span>
+                  )}
+                </div>
+                {doc.status === 'failed' && doc.error && (
+                  <p className="mt-1 text-[0.68rem] text-coral">{doc.error}</p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => onDeleteDocument?.(doc.id, doc.title)}
+                disabled={isDeleting}
+                aria-label={`Delete ${doc.title}`}
+                title="Delete document"
+                className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-dim transition hover:bg-coral/10 hover:text-coral disabled:opacity-40"
+              >
+                <TrashIcon className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )
+        })}
+      </div>
+
+      <p className="mt-2.5 shrink-0 font-mono text-[0.54rem] tracking-[0.1em] text-dim uppercase">
+        PDF · DOCX · TXT · MD · PNG/JPG (OCR) · Max 20 MB
+      </p>
+    </Panel>
+  )
+}
+
 export function ChatSection({
   messages,
   chatInput,
@@ -124,14 +464,14 @@ export function ChatSection({
   logRef,
   variant = 'panel',
   pending = false,
-  onAttach,
-  onVoice,
-  onDeepSearch,
-  onWebSearch,
-  onSearchPriorities,
+  chatMode = 'planner',
+  onChatModeChange,
+  onTriggerUpload,
+  onOpenNoteForm,
+  documentsProps,
 }) {
-  const recent = useMemo(() => messages.slice(-6), [messages])
   const [attachMenuOpen, setAttachMenuOpen] = useState(false)
+  const [mobileDocsOpen, setMobileDocsOpen] = useState(false)
   const attachMenuRef = useRef(null)
   const attachButtonRef = useRef(null)
 
@@ -161,10 +501,107 @@ export function ChatSection({
   }, [])
 
   if (variant === 'full') {
+    const isDocsMode = chatMode === 'documents'
+    const quickPrompts = isDocsMode ? DOCUMENT_QUICK_PROMPTS : PLANNER_QUICK_PROMPTS
+    const readyDocs = (documentsProps?.documents ?? []).filter((d) => d.status === 'ready')
+    const selectedIds = documentsProps?.selectedDocIds ?? []
+    const isUploading = Boolean(documentsProps?.isUploading)
+
+    const modeSwitcher = onChatModeChange ? (
+      <div
+        role="tablist"
+        aria-label="Assistant mode"
+        className="inline-flex items-center rounded-lg border border-line bg-deck/70 p-0.5"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={!isDocsMode}
+          onClick={() => onChatModeChange('planner')}
+          className={cx(
+            'rounded-md px-2.5 py-1 font-mono text-[0.58rem] font-semibold tracking-[0.1em] uppercase transition',
+            !isDocsMode
+              ? 'bg-amber text-white'
+              : 'text-dim hover:text-ink',
+          )}
+        >
+          Planner
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={isDocsMode}
+          onClick={() => onChatModeChange('documents')}
+          className={cx(
+            'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-mono text-[0.58rem] font-semibold tracking-[0.1em] uppercase transition',
+            isDocsMode
+              ? 'bg-amber text-white'
+              : 'text-dim hover:text-ink',
+          )}
+        >
+          <span>Documents</span>
+          {readyDocs.length > 0 && (
+            <span
+              className={cx(
+                'rounded-full px-1.5 py-px text-[0.52rem]',
+                isDocsMode ? 'bg-white/20 text-white' : 'bg-surface text-dim',
+              )}
+            >
+              {readyDocs.length}
+            </span>
+          )}
+        </button>
+      </div>
+    ) : null
+
     return (
-      <div className="flex min-h-0 flex-1 flex-col">
-        <div className="grid min-h-0 flex-1 gap-4 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)]">
-          <Panel title="Conversation" hint="Planner chat" className="flex min-h-0 flex-col">
+      <div className="flex min-h-0 flex-1 flex-col gap-3">
+        <div className="grid min-h-0 flex-1 gap-4 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,0.85fr)]">
+          <Panel
+            id="sec-conversation"
+            title={isDocsMode ? 'Ask your documents' : 'Conversation'}
+            action={modeSwitcher}
+            className="flex min-h-0 flex-col"
+          >
+            {isDocsMode && (
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line/80 bg-deck/50 px-3 py-2 text-[0.74rem]">
+                {readyDocs.length === 0 ? (
+                  <>
+                    <span className="text-dim">
+                      Upload a document or paste notes to ask grounded questions.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onTriggerUpload?.('all')}
+                      disabled={isUploading}
+                      className="font-mono text-[0.58rem] font-semibold tracking-[0.1em] text-amber uppercase hover:underline"
+                    >
+                      {isUploading ? 'Indexing…' : 'Upload now'}
+                    </button>
+                  </>
+                ) : selectedIds.length > 0 ? (
+                  <>
+                    <span className="text-ink">
+                      Searching <b>{selectedIds.length}</b> selected{' '}
+                      {selectedIds.length === 1 ? 'document' : 'documents'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => documentsProps?.onClearSelectedDocs?.()}
+                      className="font-mono text-[0.58rem] font-semibold tracking-[0.1em] text-amber uppercase hover:underline"
+                    >
+                      Search all ({readyDocs.length})
+                    </button>
+                  </>
+                ) : (
+                  <span className="text-dim">
+                    Searching all <b className="text-ink">{readyDocs.length}</b> ready{' '}
+                    {readyDocs.length === 1 ? 'document' : 'documents'} · select checkboxes to narrow scope
+                  </span>
+                )}
+              </div>
+            )}
+
             <div
               ref={logRef}
               role="log"
@@ -173,22 +610,24 @@ export function ChatSection({
               className="ffd-chat-log min-h-0 flex-1 space-y-2.5 overflow-y-auto pr-1"
             >
               {messages.map((message, index) => (
-                <div
-                  key={`${message.role}-${index}`}
-                  className={cx(
-                    'max-w-[92%] rounded-xl px-3.5 py-2.5 text-[0.84rem] leading-relaxed sm:max-w-[78%]',
-                    message.role === 'user'
-                      ? 'ml-auto rounded-tr-sm bg-amber text-white'
-                      : 'mr-auto rounded-tl-sm border border-line bg-deck text-ink',
-                  )}
-                >
-                  {message.text}
-                </div>
+                <MessageBubble key={`${message.role}-${index}`} message={message} />
               ))}
-              {pending && <TypingBubble />}
+              {pending && (
+                <TypingBubble
+                  label={
+                    isDocsMode
+                      ? 'Searching documents and drafting reply'
+                      : 'Assistant is thinking'
+                  }
+                />
+              )}
             </div>
 
-            <form className="mt-3 flex shrink-0 flex-wrap items-center gap-2" onSubmit={onSend} aria-label="Ask the planner">
+            <form
+              className="mt-3 flex shrink-0 flex-wrap items-center gap-2"
+              onSubmit={onSend}
+              aria-label={isDocsMode ? 'Ask your documents' : 'Ask the planner'}
+            >
               <div className="flex min-w-0 flex-1 items-center gap-1 rounded-xl border border-line bg-canvas/60 px-1.5 py-1">
                 <div className="relative">
                   <button
@@ -197,8 +636,9 @@ export function ChatSection({
                     onClick={() => setAttachMenuOpen((o) => !o)}
                     aria-expanded={attachMenuOpen}
                     aria-haspopup="menu"
-                    aria-label="Add files, images, documents, or search"
-                    className="grid h-8 w-8 place-items-center rounded-lg text-dim transition hover:bg-deck/60 hover:text-ink"
+                    aria-label="Upload document, image, or paste note"
+                    disabled={isUploading}
+                    className="grid h-8 w-8 place-items-center rounded-lg text-dim transition hover:bg-deck/60 hover:text-ink disabled:opacity-45"
                   >
                     <PlusIcon className="h-4 w-4" />
                   </button>
@@ -206,147 +646,126 @@ export function ChatSection({
                     <div
                       ref={attachMenuRef}
                       role="menu"
-                      aria-label="Add options"
-                      className="absolute bottom-full left-0 z-40 mb-2 w-56 rounded-xl border border-line/80 bg-surface p-1 shadow-[0_24px_60px_-30px_rgba(16,27,59,0.35)]"
+                      aria-label="Document options"
+                      className="absolute bottom-full left-0 z-40 mb-2 w-60 rounded-xl border border-line/80 bg-surface p-1 shadow-[0_24px_60px_-30px_rgba(16,27,59,0.35)]"
                     >
                       <button
                         type="button"
                         role="menuitem"
                         onClick={() => {
                           setAttachMenuOpen(false)
-                          onAttach?.('image')
+                          onTriggerUpload?.('document')
                         }}
-                        className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[0.8rem] text-ink transition hover:bg-deck/60"
-                      >
-                        <ImageIcon className="h-4 w-4 text-amber" />
-                        Add photos
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setAttachMenuOpen(false)
-                          onAttach?.('image')
-                        }}
-                        className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[0.8rem] text-ink transition hover:bg-deck/60"
-                      >
-                        <ImageIcon className="h-4 w-4 text-amber" />
-                        Add images
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setAttachMenuOpen(false)
-                          onAttach?.('file')
-                        }}
-                        className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[0.8rem] text-ink transition hover:bg-deck/60"
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[0.8rem] text-ink transition hover:bg-deck/60"
                       >
                         <FileIcon className="h-4 w-4 text-amber" />
-                        Add files
+                        <span>Upload document (PDF, DOCX, TXT)</span>
                       </button>
                       <button
                         type="button"
                         role="menuitem"
                         onClick={() => {
                           setAttachMenuOpen(false)
-                          onAttach?.('document')
+                          onTriggerUpload?.('image')
                         }}
-                        className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[0.8rem] text-ink transition hover:bg-deck/60"
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[0.8rem] text-ink transition hover:bg-deck/60"
                       >
-                        <PaperclipIcon className="h-4 w-4 text-amber" />
-                        Add documents
-                      </button>
-                      <div className="my-1 border-t border-line/60" />
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setAttachMenuOpen(false)
-                          onDeepSearch?.()
-                        }}
-                        className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[0.8rem] text-ink transition hover:bg-deck/60"
-                      >
-                        <SearchIcon className="h-4 w-4 text-amber" />
-                        Deep search
+                        <ImageIcon className="h-4 w-4 text-amber" />
+                        <span>Upload image (OCR)</span>
                       </button>
                       <button
                         type="button"
                         role="menuitem"
                         onClick={() => {
                           setAttachMenuOpen(false)
-                          onWebSearch?.()
+                          setMobileDocsOpen(true)
+                          onOpenNoteForm?.()
                         }}
-                        className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[0.8rem] text-ink transition hover:bg-deck/60"
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[0.8rem] text-ink transition hover:bg-deck/60"
                       >
-                        <GlobeIcon className="h-4 w-4 text-amber" />
-                        Web search
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setAttachMenuOpen(false)
-                          onSearchPriorities?.()
-                        }}
-                        className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[0.8rem] text-ink transition hover:bg-deck/60"
-                      >
-                        <ListIcon className="h-4 w-4 text-amber" />
-                        Search priorities
+                        <NoteIcon className="h-4 w-4 text-amber" />
+                        <span>Paste text note</span>
                       </button>
                     </div>
                   )}
                 </div>
                 <label htmlFor="ffd-chat-input-full" className="sr-only">
-                  Message the planner
+                  {isDocsMode ? 'Ask about your documents' : 'Message the planner'}
                 </label>
                 <input
                   id="ffd-chat-input-full"
                   value={chatInput}
                   onChange={(e) => onChatInput(e.target.value)}
-                  placeholder={pending ? 'Thinking…' : 'Ask about your week, deadlines, or workload...'}
+                  placeholder={
+                    pending
+                      ? isDocsMode
+                        ? 'Searching your documents…'
+                        : 'Thinking…'
+                      : isDocsMode
+                        ? 'Ask a question grounded in your documents…'
+                        : 'Ask about your week, deadlines, or workload…'
+                  }
                   autoComplete="off"
-                  maxLength={220}
+                  maxLength={1000}
                   disabled={pending}
                   className="min-w-0 flex-1 border-0 bg-transparent px-2 py-1 text-[0.84rem] text-ink placeholder:text-dim outline-none disabled:cursor-not-allowed"
                 />
-                <button
-                  type="button"
-                  onClick={() => onVoice?.()}
-                  aria-label="Use voice input"
-                  className="grid h-8 w-8 place-items-center rounded-lg text-dim transition hover:bg-deck/60 hover:text-ink"
-                >
-                  <MicIcon className="h-4 w-4" />
-                </button>
               </div>
-              <button type="submit" className={BTN_PRIMARY} aria-label="Send message" disabled={pending}>
+              <button
+                type="submit"
+                className={BTN_PRIMARY}
+                aria-label="Send message"
+                disabled={pending || !chatInput.trim()}
+              >
                 <SendIcon className="h-3.5 w-3.5" />
                 <span className="hidden sm:inline">Send</span>
               </button>
             </form>
             <p className="mt-1.5 shrink-0 font-mono text-[0.54rem] tracking-[0.1em] text-dim uppercase">
-              Attach · Photos · Files · Documents · Deep search · Web search · Priorities · Voice (demo)
+              {isDocsMode
+                ? 'Grounded in your uploaded documents · replies include source citations'
+                : 'Grounded in your planner tasks, schedule, and deadline risks'}
             </p>
           </Panel>
 
-          <div className="min-w-0 lg:hidden">
-            <div className="ffd-nav-scroll flex gap-1.5 overflow-x-auto pb-1">
-              {quickPrompts.map((prompt) => (
+          <div className="flex flex-col gap-2 lg:hidden">
+            <div className="flex items-center justify-between gap-2">
+              <div className="ffd-nav-scroll flex min-w-0 flex-1 gap-1.5 overflow-x-auto pb-1">
+                {quickPrompts.map((prompt) => (
+                  <button
+                    key={prompt}
+                    type="button"
+                    onClick={() => onAsk(prompt)}
+                    disabled={pending}
+                    className="shrink-0 rounded-full border border-line px-3 py-1 text-[0.7rem] font-semibold text-dim transition hover:border-amber/50 hover:text-amber disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {prompt}
+                  </button>
+                ))}
+              </div>
+              {documentsProps && (
                 <button
-                  key={prompt}
                   type="button"
-                  onClick={() => onAsk(prompt)}
-                  disabled={pending}
-                  className="shrink-0 rounded-full border border-line px-3 py-1 text-[0.7rem] font-semibold text-dim transition hover:border-amber/50 hover:text-amber disabled:cursor-not-allowed disabled:opacity-50"
+                  onClick={() => setMobileDocsOpen((open) => !open)}
+                  aria-expanded={mobileDocsOpen}
+                  className={cx(BTN, 'shrink-0 px-2.5 py-1 text-[0.7rem]')}
                 >
-                  {prompt}
+                  Docs ({readyDocs.length})
                 </button>
-              ))}
+              )}
             </div>
+
+            {mobileDocsOpen && documentsProps && (
+              <DocumentsPanel
+                {...documentsProps}
+                onTriggerUpload={onTriggerUpload}
+                className="max-h-[42vh]"
+              />
+            )}
           </div>
 
           <div className="hidden min-h-0 flex-col gap-4 lg:flex">
-            <Panel title="Quick prompts" hint="Get started" className="shrink-0">
+            <Panel id="sec-quick-prompts" title="Quick prompts" hint={isDocsMode ? 'Documents' : 'Planner'} className="shrink-0">
               <div className="flex flex-wrap gap-1.5">
                 {quickPrompts.map((prompt) => (
                   <button
@@ -362,38 +781,12 @@ export function ChatSection({
               </div>
             </Panel>
 
-            <Panel title="What it can do" hint="Capabilities" className="shrink-0">
-              <ul className="space-y-2">
-                {CAPABILITIES.map((item) => (
-                  <li key={item} className="flex items-start gap-2 text-[0.8rem] text-ink">
-                    <span className="mt-1 h-1.5 w-1.5 rounded-full bg-amber" />
-                    <span>{item}</span>
-                  </li>
-                ))}
-              </ul>
-            </Panel>
-
-            <Panel title="Recent" hint="Latest messages" className="flex min-h-0 flex-1 flex-col">
-              <div className="ffd-chat-log min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
-                {recent.length === 0 && <p className="text-[0.8rem] text-dim">No messages yet.</p>}
-                {recent.map((message, index) => (
-                  <div
-                    key={`recent-${index}`}
-                    className={cx(
-                      'rounded-xl px-3 py-2 text-[0.76rem] leading-relaxed',
-                      message.role === 'user'
-                        ? 'border border-amber/30 bg-amber/10 text-ink'
-                        : 'border border-line bg-deck/40 text-ink',
-                    )}
-                  >
-                    <div className="mb-1 font-mono text-[0.54rem] tracking-[0.12em] uppercase text-dim">
-                      {message.role === 'user' ? 'You' : 'FocusFlow AI'}
-                    </div>
-                    <div className="truncate">{message.text}</div>
-                  </div>
-                ))}
-              </div>
-            </Panel>
+            {documentsProps && (
+              <DocumentsPanel
+                {...documentsProps}
+                onTriggerUpload={onTriggerUpload}
+              />
+            )}
           </div>
         </div>
       </div>
@@ -410,23 +803,13 @@ export function ChatSection({
         className="ffd-chat-log h-[250px] space-y-2.5 overflow-y-auto pr-1"
       >
         {messages.map((message, index) => (
-          <div
-            key={`${message.role}-${index}`}
-            className={cx(
-              'max-w-[92%] rounded-xl px-3.5 py-2.5 text-[0.8rem] leading-relaxed',
-              message.role === 'user'
-                ? 'ml-auto rounded-tr-sm bg-amber text-white'
-                : 'mr-auto rounded-tl-sm border border-line bg-deck text-ink',
-            )}
-          >
-            {message.text}
-          </div>
+          <MessageBubble key={`${message.role}-${index}`} message={message} compact />
         ))}
         {pending && <TypingBubble />}
       </div>
 
       <div className="mt-3 flex flex-wrap gap-1.5">
-        {quickPrompts.map((prompt) => (
+        {PLANNER_QUICK_PROMPTS.map((prompt) => (
           <button
             key={prompt}
             type="button"
@@ -449,11 +832,16 @@ export function ChatSection({
           onChange={(e) => onChatInput(e.target.value)}
           placeholder={pending ? 'Thinking…' : 'Ask about your week...'}
           autoComplete="off"
-          maxLength={160}
+          maxLength={400}
           disabled={pending}
           className={`${CHAT_FIELD} disabled:cursor-not-allowed`}
         />
-        <button type="submit" className={BTN_PRIMARY} aria-label="Send message" disabled={pending}>
+        <button
+          type="submit"
+          className={BTN_PRIMARY}
+          aria-label="Send message"
+          disabled={pending || !chatInput.trim()}
+        >
           <SendIcon className="h-3.5 w-3.5" />
           <span className="hidden sm:inline">Send</span>
         </button>

@@ -93,8 +93,12 @@ export async function api(path, { method = 'GET', body, headers = {}, signal } =
   if (token) config.headers.Authorization = `Bearer ${token}`
 
   if (body !== undefined) {
-    config.headers['Content-Type'] = 'application/json'
-    config.body = JSON.stringify(body)
+    if (body instanceof FormData) {
+      config.body = body
+    } else {
+      config.headers['Content-Type'] = 'application/json'
+      config.body = JSON.stringify(body)
+    }
   }
 
   const res = await fetch(`${BASE_URL}${path}`, config)
