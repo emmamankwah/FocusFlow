@@ -8,17 +8,19 @@ The same routes are exposed two ways:
   ``uvicorn app.ai.chatbot.app:app``.
 """
 
+import logging
 import os
 
-from fastapi import APIRouter, Depends, FastAPI
+from fastapi import APIRouter, Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.ai.response_cache import response_cache
-from app.ai.rate_limit import ai_user_rate_limit
 from app.ai.planner import service as planner_service
+from app.ai.rate_limit import ai_user_rate_limit
+from app.ai.response_cache import response_cache
 
 from . import chat_service, models
 
+logger = logging.getLogger(__name__)
 router = APIRouter(tags=["ai"])
 
 
@@ -32,13 +34,14 @@ def chat(
     request: models.ChatRequest,
     user_id: int = Depends(ai_user_rate_limit),
 ) -> models.ChatResponse:
-    context = request.context
+    # Always build authoritative planner context on the server; never accept
+    # client-supplied context into the system prompt.
+    context: str | None = None
     try:
-        context = planner_service.build_context(user_id) or context
+        context = planner_service.build_context(user_id) or None
     except Exception:
-        # The assistant still answers without grounding when the database is
-        # unavailable; the client-supplied context remains a safe fallback.
-        pass
+        logger.exception("Could not build planner context for user %s", user_id)
+        context = None
 
     key = response_cache.make_key(
         user_id,
@@ -56,11 +59,19 @@ def chat(
     if cached is not None:
         return models.ChatResponse(reply=cached)
 
-    reply = chat_service.get_reply(
-        messages=request.messages,
-        context=context,
-        mode="planner",
-    )
+    try:
+        reply = chat_service.get_reply(
+            messages=request.messages,
+            context=context,
+            mode="planner",
+        )
+    except Exception as exc:
+        logger.exception("AI chat completion failed for user %s", user_id)
+        raise HTTPException(
+            status_code=503,
+            detail="The AI assistant is temporarily unavailable. Please try again.",
+        ) from exc
+
     if reply:
         response_cache.set(key, reply)
     return models.ChatResponse(reply=reply)
@@ -69,24 +80,24 @@ def chat(
 app = FastAPI(
     title="AI Chatbot API",
     version="0.1.0",
-    description="AI chatbot backend with optional grounding in document context.",
+    description="AI chatbot backend with server-side planner grounding.",
 )
 
 _CORS_ORIGINS = [
     origin.strip()
     for origin in os.getenv(
         "CORS_ORIGINS",
-        "http://localhost:5173,http://127.0.0.1:5173",
+        "http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173",
     ).split(",")
-    if origin.strip()
+    if origin.strip() and origin.strip() != "*"
 ]
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_CORS_ORIGINS,
-    allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-CSRF-Token"],
 )
 
 app.include_router(router)

@@ -9,19 +9,30 @@ from . import config
 NO_ANSWER = INSUFFICIENT_INFO
 
 
-def build_context(chunks: list[dict], max_chars: int | None = None) -> str:
+def _build_context_and_used(
+    chunks: list[dict], max_chars: int | None = None
+) -> tuple[str, list[dict]]:
     max_chars = max_chars or config.MAX_CONTEXT_CHARS
     parts: list[str] = []
+    included: list[dict] = []
     used = 0
 
     for index, chunk in enumerate(chunks, start=1):
         block = f"[{index}] {chunk['title']}\n{chunk['content']}"
         if parts and used + len(block) > max_chars:
             break
+        if not parts and len(block) > max_chars:
+            block = block[:max_chars]
         parts.append(block)
+        included.append(chunk)
         used += len(block)
 
-    return "\n\n".join(parts)
+    return "\n\n".join(parts), included
+
+
+def build_context(chunks: list[dict], max_chars: int | None = None) -> str:
+    context, _ = _build_context_and_used(chunks, max_chars=max_chars)
+    return context
 
 
 def answer(
@@ -58,7 +69,7 @@ def answer(
         response_cache.set(key, result)
         return result
 
-    context = build_context(chunks)
+    context, used_chunks = _build_context_and_used(chunks)
 
     from app.ai.chatbot.chat_service import get_reply
     from app.ai.chatbot.models import ChatMessage
@@ -77,8 +88,9 @@ def answer(
             "snippet": chunk["content"][:300],
             "score": round(chunk["score"], 4),
         }
-        for chunk in chunks
+        for chunk in used_chunks
     ]
     result = {"reply": reply, "sources": sources}
-    response_cache.set(key, result)
+    if reply:
+        response_cache.set(key, result)
     return result

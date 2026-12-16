@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from . import repository as repo
 from .engine import (
@@ -20,12 +21,17 @@ _planner = DeterministicPlanner()
 
 
 def _engine_settings(row: dict) -> EngineSettings:
+    break_val = row.get("break_minutes")
     return EngineSettings(
         timezone=row.get("timezone") or "UTC",
-        horizon_days=int(row.get("horizon_days") or 14),
-        max_block_minutes=int(row.get("max_block_minutes") or 90),
-        min_block_minutes=int(row.get("min_block_minutes") or 25),
-        break_minutes=int(row.get("break_minutes") or 10),
+        horizon_days=int(row["horizon_days"]) if row.get("horizon_days") is not None else 14,
+        max_block_minutes=(
+            int(row["max_block_minutes"]) if row.get("max_block_minutes") is not None else 90
+        ),
+        min_block_minutes=(
+            int(row["min_block_minutes"]) if row.get("min_block_minutes") is not None else 25
+        ),
+        break_minutes=int(break_val) if break_val is not None else 10,
     )
 
 
@@ -76,6 +82,8 @@ def _engine_occupied(rows: list[dict]) -> list[EngineBlock]:
             end_at=row["end_at"],
             task_id=row["task_id"],
             title=row["title"],
+            kind=row.get("kind", "focus"),
+            status=row.get("status", "planned"),
         )
         for row in rows
     ]
@@ -97,24 +105,28 @@ def preview(user_id: int) -> PlanResult:
     return _planner.plan(tasks, availability, events, occupied, settings, now)
 
 
+def _recalculate_unlocked(user_id: int) -> tuple[PlanResult, list[dict]]:
+    now = datetime.now(UTC)
+    settings, tasks, availability, events, occupied = _load(user_id, now)
+    result = _planner.plan(tasks, availability, events, occupied, settings, now)
+    blocks = [
+        {
+            "task_id": block.task_id,
+            "title": block.title,
+            "start_at": block.start_at,
+            "end_at": block.end_at,
+            "kind": block.kind,
+            "reason": block.reason,
+        }
+        for block in result.blocks
+    ]
+    persisted = repo.replace_auto_blocks(user_id, blocks, now)
+    return result, persisted
+
+
 def recalculate(user_id: int) -> tuple[PlanResult, list[dict]]:
     with repo.planner_lock(user_id):
-        now = datetime.now(UTC)
-        settings, tasks, availability, events, occupied = _load(user_id, now)
-        result = _planner.plan(tasks, availability, events, occupied, settings, now)
-        blocks = [
-            {
-                "task_id": block.task_id,
-                "title": block.title,
-                "start_at": block.start_at,
-                "end_at": block.end_at,
-                "kind": block.kind,
-                "reason": block.reason,
-            }
-            for block in result.blocks
-        ]
-        persisted = repo.replace_auto_blocks(user_id, blocks, now)
-        return result, persisted
+        return _recalculate_unlocked(user_id)
 
 
 def get_settings(user_id: int) -> dict:
@@ -142,18 +154,6 @@ def create_task(user_id: int, values: dict) -> dict:
 
 
 def update_task(user_id: int, task_id: int, values: dict) -> dict | None:
-    current = repo.get_task(user_id, task_id)
-    if current is None:
-        return None
-
-    if "estimated_minutes" in values:
-        completed = max(
-            0, current["estimated_minutes"] - current["remaining_minutes"]
-        )
-        values["remaining_minutes"] = max(
-            0, values["estimated_minutes"] - completed
-        )
-
     task = repo.update_task(user_id, task_id, values)
     if task is not None:
         recalculate(user_id)
@@ -226,16 +226,18 @@ def list_blocks(
 
 
 def create_block(user_id: int, values: dict) -> dict:
-    block = repo.create_block(user_id, values)
-    recalculate(user_id)
-    return block
+    with repo.planner_lock(user_id):
+        block = repo.create_block(user_id, values)
+        _recalculate_unlocked(user_id)
+        return block
 
 
 def update_block(user_id: int, block_id: int, values: dict) -> dict | None:
-    block = repo.update_block(user_id, block_id, values)
-    if block is not None:
-        recalculate(user_id)
-    return block
+    with repo.planner_lock(user_id):
+        block = repo.update_block(user_id, block_id, values)
+        if block is not None:
+            _recalculate_unlocked(user_id)
+        return block
 
 
 def delete_block(user_id: int, block_id: int) -> bool:
@@ -261,21 +263,21 @@ def progress(user_id: int, days: int = 7) -> dict:
     settings = repo.get_settings(user_id)
     timezone_name = settings.get("timezone") or "UTC"
     try:
-        from zoneinfo import ZoneInfo
-
         tz = ZoneInfo(timezone_name)
     except Exception:
         tz = UTC
 
     now = datetime.now(UTC)
-    since = now - timedelta(days=days)
+    today = now.astimezone(tz).date()
+    start_day = today - timedelta(days=days - 1)
+    since = datetime.combine(start_day, time(0, 0), tzinfo=tz).astimezone(UTC)
+
     rows = repo.list_completions(user_id, since)
     buckets: dict[str, int] = {}
     for row in rows:
         local_day = row["created_at"].astimezone(tz).date().isoformat()
         buckets[local_day] = buckets.get(local_day, 0) + int(row["minutes"])
 
-    today = now.astimezone(tz).date()
     series = []
     for offset in range(days - 1, -1, -1):
         day = (today - timedelta(days=offset)).isoformat()

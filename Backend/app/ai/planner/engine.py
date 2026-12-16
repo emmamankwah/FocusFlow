@@ -47,6 +47,8 @@ class EngineBlock:
     end_at: datetime
     task_id: int | None = None
     title: str = ""
+    kind: str = "focus"
+    status: str = "planned"
 
 
 @dataclass(frozen=True)
@@ -104,10 +106,17 @@ def _resolve_timezone(name: str | None):
         return UTC
 
 
+def _to_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
 def _merge(intervals: list[tuple[datetime, datetime]]) -> list[tuple[datetime, datetime]]:
-    if not intervals:
+    valid = [(s, e) for s, e in intervals if e > s]
+    if not valid:
         return []
-    ordered = sorted(intervals)
+    ordered = sorted(valid)
     merged = [ordered[0]]
     for start, end in ordered[1:]:
         last_start, last_end = merged[-1]
@@ -164,8 +173,13 @@ def _availability_intervals(
             window_end = datetime.combine(
                 day, window.end_time, tzinfo=tz
             ).astimezone(UTC)
-            if window_end > start and window_start < end:
-                result.append((max(window_start, start), min(window_end, end)))
+            # Guard against spring-forward DST gaps where naive-to-UTC order can invert.
+            if window_end <= window_start:
+                continue
+            clamped_start = max(window_start, start)
+            clamped_end = min(window_end, end)
+            if clamped_end > clamped_start:
+                result.append((clamped_start, clamped_end))
         day += timedelta(days=1)
     return _merge(result)
 
@@ -195,18 +209,25 @@ def _event_intervals(
                     event_end = datetime.combine(
                         day, event.end_time, tzinfo=tz
                     ).astimezone(UTC)
-                    if event_end > start and event_start < end:
-                        result.append(
-                            (max(event_start, start), min(event_end, end))
-                        )
+                    if event_end <= event_start:
+                        day += timedelta(days=1)
+                        continue
+                    clamped_start = max(event_start, start)
+                    clamped_end = min(event_end, end)
+                    if clamped_end > clamped_start:
+                        result.append((clamped_start, clamped_end))
                 day += timedelta(days=1)
         else:
             if event.start_at is None or event.end_at is None:
                 continue
-            event_start = event.start_at.astimezone(UTC)
-            event_end = event.end_at.astimezone(UTC)
-            if event_end > start and event_start < end:
-                result.append((max(event_start, start), min(event_end, end)))
+            event_start = _to_utc(event.start_at)
+            event_end = _to_utc(event.end_at)
+            if event_end <= event_start:
+                continue
+            clamped_start = max(event_start, start)
+            clamped_end = min(event_end, end)
+            if clamped_end > clamped_start:
+                result.append((clamped_start, clamped_end))
     return _merge(result)
 
 
@@ -229,8 +250,10 @@ def _first_usable(
     deadline: datetime,
     now: datetime,
     required_minutes: int,
+    start_index: int = 0,
 ) -> int | None:
-    for index, (start, end) in enumerate(intervals):
+    for index in range(start_index, len(intervals)):
+        start, end = intervals[index]
         if end <= now:
             continue
         if start >= deadline:
@@ -258,36 +281,38 @@ def _free_minutes(
 
 def _place_task(
     task: EngineTask,
+    remaining_to_place: int,
     deadline: datetime,
     intervals: list[tuple[datetime, datetime]],
     settings: EngineSettings,
     blocks: list[PlannedBlock],
     now: datetime,
 ) -> int:
-    left = task.remaining_minutes
+    left = remaining_to_place
     placed = 0
     min_block = settings.min_block_minutes
     max_block = settings.max_block_minutes
     break_minutes = settings.break_minutes
+    search_index = 0
 
     while left > 0:
         required = min(min_block, left)
-        index = _first_usable(intervals, deadline, now, required)
+        index = _first_usable(intervals, deadline, now, required, search_index)
         if index is None:
             break
 
-        start, end = intervals[index]
-        start = max(start, now)
-        end = min(end, deadline)
-        room = int((end - start).total_seconds() // 60)
+        orig_start, orig_end = intervals[index]
+        start = max(orig_start, now)
+        effective_end = min(orig_end, deadline)
+        room = int((effective_end - start).total_seconds() // 60)
         if room <= 0:
-            intervals.pop(index)
+            search_index = index + 1
             continue
 
         chunk = min(_chunk_size(left, max_block, min_block), room)
         if chunk < min_block and left > chunk:
-            # Too tight for a useful block; a later window may fit.
-            intervals.pop(index)
+            # Too tight for this task; leave the interval intact for smaller tasks.
+            search_index = index + 1
             continue
 
         block_end = start + timedelta(minutes=chunk)
@@ -306,7 +331,7 @@ def _place_task(
         cursor = block_end
         if left > 0 and break_minutes > 0:
             break_end = cursor + timedelta(minutes=break_minutes)
-            if break_end < end and end - break_end >= timedelta(
+            if break_end < effective_end and effective_end - break_end >= timedelta(
                 minutes=min(min_block, left)
             ):
                 blocks.append(
@@ -321,10 +346,11 @@ def _place_task(
                 )
                 cursor = break_end
 
-        if cursor < end:
-            intervals[index] = (cursor, end)
-        else:
-            intervals.pop(index)
+        # Subtract only the actually scheduled slice [start, cursor), preserving
+        # any pre-now prefix or post-deadline tail for other tasks.
+        updated = _subtract([intervals[index]], start, cursor)
+        intervals[index : index + 1] = updated
+        search_index = index
 
     return placed
 
@@ -342,7 +368,7 @@ class DeterministicPlanner:
         now: datetime,
     ) -> PlanResult:
         tz = _resolve_timezone(settings.timezone)
-        now_utc = now.astimezone(UTC)
+        now_utc = _to_utc(now)
         horizon_end = now_utc + timedelta(days=settings.horizon_days)
 
         intervals = _availability_intervals(availability, now_utc, horizon_end, tz)
@@ -352,7 +378,7 @@ class DeterministicPlanner:
         intervals = _subtract_all(
             intervals,
             [
-                (block.start_at.astimezone(UTC), block.end_at.astimezone(UTC))
+                (_to_utc(block.start_at), _to_utc(block.end_at))
                 for block in occupied
             ],
         )
@@ -362,13 +388,29 @@ class DeterministicPlanner:
             if end > now_utc
         ]
 
+        # Credit any already-planned future/in-progress protected focus blocks
+        # against their task's remaining_minutes so manual blocks are never
+        # double-scheduled.
+        pre_scheduled_by_task: dict[int, int] = {}
+        for block in occupied:
+            if (
+                block.task_id is not None
+                and block.kind == "focus"
+                and block.status == "planned"
+            ):
+                b_start = max(_to_utc(block.start_at), now_utc)
+                b_end = _to_utc(block.end_at)
+                if b_end > b_start:
+                    mins = int((b_end - b_start).total_seconds() // 60)
+                    pre_scheduled_by_task[block.task_id] = (
+                        pre_scheduled_by_task.get(block.task_id, 0) + mins
+                    )
+
         ordered = sorted(
             tasks,
             key=lambda task: (
                 0 if task.due_at is not None else 1,
-                task.due_at.astimezone(UTC)
-                if task.due_at is not None
-                else horizon_end,
+                _to_utc(task.due_at) if task.due_at is not None else horizon_end,
                 -task.priority,
                 task.id,
             ),
@@ -377,34 +419,52 @@ class DeterministicPlanner:
         blocks: list[PlannedBlock] = []
         placed_by_task: dict[int, int] = {}
         for task in ordered:
-            if task.remaining_minutes <= 0:
+            already_planned = pre_scheduled_by_task.get(task.id, 0)
+            to_place = max(0, task.remaining_minutes - already_planned)
+            if to_place <= 0:
                 placed_by_task[task.id] = 0
                 continue
             deadline = (
-                task.due_at.astimezone(UTC) if task.due_at else horizon_end
+                min(_to_utc(task.due_at), horizon_end)
+                if task.due_at
+                else horizon_end
             )
             placed_by_task[task.id] = _place_task(
-                task, deadline, intervals, settings, blocks, now_utc
+                task, to_place, deadline, intervals, settings, blocks, now_utc
             )
 
         unscheduled: list[UnscheduledTask] = []
         risks: list[TaskRisk] = []
         for task in ordered:
-            scheduled = placed_by_task.get(task.id, 0)
-            remaining = max(0, task.remaining_minutes - scheduled)
-            deadline = (
-                task.due_at.astimezone(UTC) if task.due_at else horizon_end
+            pre_planned = pre_scheduled_by_task.get(task.id, 0)
+            scheduled = min(
+                task.remaining_minutes,
+                placed_by_task.get(task.id, 0) + pre_planned,
             )
-            free = _free_minutes(intervals, deadline, now_utc)
+            remaining = max(0, task.remaining_minutes - scheduled)
+            due_utc = _to_utc(task.due_at) if task.due_at else None
+            deadline = due_utc if due_utc is not None else horizon_end
+            free = _free_minutes(intervals, min(deadline, horizon_end), now_utc)
 
             if remaining > 0:
-                risk = 100 if free <= 0 else min(
-                    100, round(100 * remaining / (remaining + free))
-                )
-                reason = (
-                    f"{remaining} min still unscheduled; "
-                    f"{free} min free before the deadline."
-                )
+                if due_utc is not None and due_utc > horizon_end:
+                    # Task is due past the current planning horizon; do not
+                    # misreport it as 100% overdue simply because the horizon ends early.
+                    risk = 0 if free >= remaining else min(
+                        40, round(40 * remaining / max(1, remaining + free))
+                    )
+                    reason = (
+                        f"{remaining} min remaining; due beyond the "
+                        f"{settings.horizon_days}-day planning horizon."
+                    )
+                else:
+                    risk = 100 if free <= 0 else min(
+                        100, round(100 * remaining / (remaining + free))
+                    )
+                    reason = (
+                        f"{remaining} min still unscheduled; "
+                        f"{free} min free before the deadline."
+                    )
                 unscheduled.append(
                     UnscheduledTask(
                         task_id=task.id,

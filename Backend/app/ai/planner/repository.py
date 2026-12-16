@@ -6,12 +6,13 @@ another account's plan. Connection handling mirrors ``vector_store.py``.
 
 from __future__ import annotations
 
+import logging
 from contextlib import contextmanager
 from datetime import datetime, time
 
-import psycopg2
-
 from app.authentication.settings.db import database_connection
+
+logger = logging.getLogger(__name__)
 
 LOCK_NAMESPACE = 1179530583
 
@@ -50,6 +51,14 @@ class OverlapError(ValueError):
     """Raised when a manual block would overlap an existing block."""
 
 
+class ConflictError(ValueError):
+    """Raised when a state transition conflicts with the current record state."""
+
+
+class NotFoundError(LookupError):
+    """Raised when a referenced user-owned resource does not exist."""
+
+
 def _connect():
     connection = database_connection()
     if connection is None:
@@ -59,24 +68,31 @@ def _connect():
 
 @contextmanager
 def planner_lock(user_id: int):
-    """Serialize recalculation per user across worker processes."""
+    """Serialize recalculation and manual block mutations per user."""
     connection = _connect()
+    locked = False
     try:
         with connection.cursor() as cursor:
+            cursor.execute("SET lock_timeout = '5s'")
             cursor.execute(
                 "SELECT pg_advisory_lock(%s, %s)",
                 (LOCK_NAMESPACE, user_id),
             )
+        connection.commit()
+        locked = True
         yield
     finally:
-        try:
-            with connection.cursor() as cursor:
-                cursor.execute(
-                    "SELECT pg_advisory_unlock(%s, %s)",
-                    (LOCK_NAMESPACE, user_id),
-                )
-        finally:
-            connection.close()
+        if locked:
+            try:
+                with connection.cursor() as cursor:
+                    cursor.execute(
+                        "SELECT pg_advisory_unlock(%s, %s)",
+                        (LOCK_NAMESPACE, user_id),
+                    )
+                connection.commit()
+            except Exception:
+                logger.warning("Failed to explicitly unlock planner advisory lock for user %s", user_id)
+        connection.close()
 
 
 def _fetch_one(query: str, params: tuple):
@@ -205,19 +221,53 @@ def create_task(user_id: int, values: dict) -> dict:
 
 
 def update_task(user_id: int, task_id: int, values: dict) -> dict | None:
-    fields = [name for name in TASK_FIELDS if name in values]
-    if not fields:
-        return get_task(user_id, task_id)
+    connection = _connect()
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT * FROM tasks WHERE user_id = %s AND id = %s FOR UPDATE",
+                (user_id, task_id),
+            )
+            current = cursor.fetchone()
+            if current is None:
+                connection.rollback()
+                return None
 
-    assignments = ", ".join(f"{name} = %s" for name in fields)
-    params = [values[name] for name in fields]
-    params.extend([user_id, task_id])
-    row = _execute(
-        f"UPDATE tasks SET {assignments}, updated_at = now() "
-        "WHERE user_id = %s AND id = %s RETURNING *",
-        tuple(params),
-    )
-    return dict(row) if row else None
+            merged = dict(values)
+            if "estimated_minutes" in merged:
+                completed = max(
+                    0,
+                    int(current["estimated_minutes"]) - int(current["remaining_minutes"]),
+                )
+                remaining = max(0, int(merged["estimated_minutes"]) - completed)
+                merged["remaining_minutes"] = remaining
+                if "status" not in merged:
+                    if remaining == 0:
+                        merged["status"] = "done"
+                    elif current["status"] == "done" and remaining > 0:
+                        merged["status"] = "in_progress" if completed > 0 else "open"
+
+            fields = [name for name in TASK_FIELDS if name in merged]
+            if not fields:
+                connection.rollback()
+                return dict(current)
+
+            assignments = ", ".join(f"{name} = %s" for name in fields)
+            params = [merged[name] for name in fields]
+            params.extend([user_id, task_id])
+            cursor.execute(
+                f"UPDATE tasks SET {assignments}, updated_at = now() "
+                "WHERE user_id = %s AND id = %s RETURNING *",
+                tuple(params),
+            )
+            row = cursor.fetchone()
+        connection.commit()
+        return dict(row) if row else None
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
 
 
 def delete_task(user_id: int, task_id: int) -> bool:
@@ -246,11 +296,22 @@ def complete_task(
                 connection.rollback()
                 return None
 
-            done = task["remaining_minutes"] if minutes is None else min(
-                minutes, task["remaining_minutes"]
-            )
-            remaining = max(0, task["remaining_minutes"] - done)
-            status = "done" if remaining == 0 else "in_progress"
+            if task["status"] in ("done", "archived"):
+                raise ConflictError("Task is already completed or archived.")
+
+            if outcome == "skipped":
+                done = 0
+                remaining = int(task["remaining_minutes"])
+                status = task["status"]
+            else:
+                done = (
+                    int(task["remaining_minutes"])
+                    if minutes is None
+                    else min(minutes, int(task["remaining_minutes"]))
+                )
+                remaining = max(0, int(task["remaining_minutes"]) - done)
+                status = "done" if remaining == 0 else "in_progress"
+
             cursor.execute(
                 "UPDATE tasks SET remaining_minutes = %s, status = %s, "
                 "updated_at = now() WHERE user_id = %s AND id = %s RETURNING *",
@@ -362,19 +423,54 @@ def update_event(user_id: int, event_id: int, values: dict) -> dict | None:
         "start_time",
         "end_time",
     )
-    selected = [name for name in fields if name in values]
-    if not selected:
-        return get_event(user_id, event_id)
+    connection = _connect()
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT * FROM fixed_events WHERE user_id = %s AND id = %s FOR UPDATE",
+                (user_id, event_id),
+            )
+            current = cursor.fetchone()
+            if current is None:
+                connection.rollback()
+                return None
 
-    assignments = ", ".join(f"{name} = %s" for name in selected)
-    params = [values[name] for name in selected]
-    params.extend([user_id, event_id])
-    row = _execute(
-        f"UPDATE fixed_events SET {assignments}, updated_at = now() "
-        "WHERE user_id = %s AND id = %s RETURNING *",
-        tuple(params),
-    )
-    return dict(row) if row else None
+            merged = {name: current[name] for name in fields}
+            for name in fields:
+                if name in values:
+                    merged[name] = values[name]
+
+            if merged["recurrence"] == "none":
+                if merged["start_at"] is None or merged["end_at"] is None:
+                    raise ValueError("One-off events need startAt and endAt.")
+                if merged["end_at"] <= merged["start_at"]:
+                    raise ValueError("endAt must be after startAt.")
+            else:
+                if (
+                    merged["weekday"] is None
+                    or merged["start_time"] is None
+                    or merged["end_time"] is None
+                ):
+                    raise ValueError("Weekly events need weekday, startTime and endTime.")
+                if merged["end_time"] <= merged["start_time"]:
+                    raise ValueError("endTime must be after startTime.")
+
+            assignments = ", ".join(f"{name} = %s" for name in fields)
+            params = [merged[name] for name in fields]
+            params.extend([user_id, event_id])
+            cursor.execute(
+                f"UPDATE fixed_events SET {assignments}, updated_at = now() "
+                "WHERE user_id = %s AND id = %s RETURNING *",
+                tuple(params),
+            )
+            row = cursor.fetchone()
+        connection.commit()
+        return dict(row) if row else None
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
 
 
 def delete_event(user_id: int, event_id: int) -> bool:
@@ -411,13 +507,19 @@ def get_block(user_id: int, block_id: int) -> dict | None:
 
 
 def protected_blocks(user_id: int, now: datetime) -> list[dict]:
+    """Return all blocks that recalculation must not overwrite or overlap.
+
+    Includes:
+    - Currently in-progress blocks (start_at < now < end_at), regardless of source.
+    - Future locked, completed, or skipped blocks (end_at > now).
+    """
     return [
         dict(row)
         for row in _fetch_all(
             "SELECT * FROM schedule_blocks "
-            "WHERE user_id = %s AND start_at >= %s "
-            "AND (locked = TRUE OR status IN ('completed', 'skipped'))",
-            (user_id, now),
+            "WHERE user_id = %s AND end_at > %s "
+            "AND (start_at < %s OR locked = TRUE OR status IN ('completed', 'skipped'))",
+            (user_id, now, now),
         )
     ]
 
@@ -428,12 +530,19 @@ def _overlaps(
     start_at: datetime,
     end_at: datetime,
     exclude_id: int | None = None,
+    *,
+    protected_only: bool = False,
 ) -> bool:
     query = (
         "SELECT 1 FROM schedule_blocks "
         "WHERE user_id = %s AND start_at < %s AND end_at > %s"
     )
     params: list = [user_id, end_at, start_at]
+    if protected_only:
+        query += (
+            " AND (locked = TRUE OR status IN ('completed', 'skipped') "
+            "OR (start_at < now() AND end_at > now()))"
+        )
     if exclude_id is not None:
         query += " AND id <> %s"
         params.append(exclude_id)
@@ -442,14 +551,50 @@ def _overlaps(
     return cursor.fetchone() is not None
 
 
+def _clear_overlapping_unlocked_auto_blocks(
+    cursor,
+    user_id: int,
+    start_at: datetime,
+    end_at: datetime,
+    exclude_id: int | None = None,
+) -> None:
+    query = (
+        "DELETE FROM schedule_blocks "
+        "WHERE user_id = %s AND start_at < %s AND end_at > %s "
+        "AND locked = FALSE AND source = 'auto' AND status = 'planned' "
+        "AND start_at >= now()"
+    )
+    params: list = [user_id, end_at, start_at]
+    if exclude_id is not None:
+        query += " AND id <> %s"
+        params.append(exclude_id)
+    cursor.execute(query, tuple(params))
+
+
 def create_block(user_id: int, values: dict) -> dict:
     connection = _connect()
     try:
         with connection.cursor() as cursor:
+            task_id = values.get("task_id")
+            if task_id is not None:
+                cursor.execute(
+                    "SELECT 1 FROM tasks WHERE id = %s AND user_id = %s",
+                    (task_id, user_id),
+                )
+                if cursor.fetchone() is None:
+                    raise NotFoundError("Task not found.")
+
             if _overlaps(
-                cursor, user_id, values["start_at"], values["end_at"]
+                cursor,
+                user_id,
+                values["start_at"],
+                values["end_at"],
+                protected_only=True,
             ):
-                raise OverlapError("This block overlaps an existing block.")
+                raise OverlapError("This block overlaps an existing protected block.")
+            _clear_overlapping_unlocked_auto_blocks(
+                cursor, user_id, values["start_at"], values["end_at"]
+            )
             cursor.execute(
                 "INSERT INTO schedule_blocks "
                 "(user_id, task_id, title, start_at, end_at, kind, status, "
@@ -458,7 +603,7 @@ def create_block(user_id: int, values: dict) -> dict:
                 "RETURNING *",
                 (
                     user_id,
-                    values.get("task_id"),
+                    task_id,
                     values["title"],
                     values["start_at"],
                     values["end_at"],
@@ -494,16 +639,28 @@ def update_block(user_id: int, block_id: int, values: dict) -> dict | None:
             end_at = values.get("end_at", current["end_at"])
             if end_at <= start_at:
                 raise ValueError("endAt must be after startAt.")
-            if _overlaps(cursor, user_id, start_at, end_at, exclude_id=block_id):
-                raise OverlapError("This block overlaps an existing block.")
+            if _overlaps(
+                cursor,
+                user_id,
+                start_at,
+                end_at,
+                exclude_id=block_id,
+                protected_only=True,
+            ):
+                raise OverlapError("This block overlaps an existing protected block.")
+            _clear_overlapping_unlocked_auto_blocks(
+                cursor, user_id, start_at, end_at, exclude_id=block_id
+            )
 
-            fields = [name for name in ("title", "start_at", "end_at", "kind") if name in values]
-            assignments = ", ".join(f"{name} = %s" for name in fields)
+            fields = [
+                name for name in ("title", "start_at", "end_at", "kind") if name in values
+            ]
+            set_clauses = [f"{name} = %s" for name in fields]
+            set_clauses.extend(["locked = TRUE", "source = 'manual'", "updated_at = now()"])
             params = [values[name] for name in fields]
             params.extend([user_id, block_id])
             cursor.execute(
-                f"UPDATE schedule_blocks SET {assignments}, locked = TRUE, "
-                "source = 'manual', updated_at = now() "
+                f"UPDATE schedule_blocks SET {', '.join(set_clauses)} "
                 "WHERE user_id = %s AND id = %s RETURNING *",
                 tuple(params),
             )
@@ -544,6 +701,9 @@ def complete_block(
                 connection.rollback()
                 return None
 
+            if block["status"] in ("completed", "skipped"):
+                raise ConflictError("Block has already been completed or skipped.")
+
             cursor.execute(
                 "UPDATE schedule_blocks SET status = %s, locked = TRUE, "
                 "source = 'manual', updated_at = now() "
@@ -555,9 +715,12 @@ def complete_block(
             block_minutes = int(
                 (block["end_at"] - block["start_at"]).total_seconds() // 60
             )
-            used = block_minutes if minutes is None else min(minutes, block_minutes)
+            if outcome == "skipped":
+                used = 0
+            else:
+                used = block_minutes if minutes is None else min(minutes, block_minutes)
 
-            if block["task_id"] is not None:
+            if block["task_id"] is not None and used > 0:
                 cursor.execute(
                     "SELECT remaining_minutes FROM tasks "
                     "WHERE user_id = %s AND id = %s FOR UPDATE",
@@ -565,7 +728,7 @@ def complete_block(
                 )
                 task = cursor.fetchone()
                 if task is not None:
-                    remaining = max(0, task["remaining_minutes"] - used)
+                    remaining = max(0, int(task["remaining_minutes"]) - used)
                     cursor.execute(
                         "UPDATE tasks SET remaining_minutes = %s, status = %s, "
                         "updated_at = now() WHERE user_id = %s AND id = %s",
@@ -637,17 +800,19 @@ def replace_auto_blocks(
 
 
 def list_completions(user_id: int, since: datetime) -> list[dict]:
-    """Return focus completions, excluding break/rest blocks.
+    """Return focus completions, excluding break/rest blocks and skipped outcomes.
 
     Task completions have no block (``block_id IS NULL``); block completions are
-    only counted when the block is a focus block.
+    only counted when the block belongs to the same user and is a focus block.
     """
     return [
         dict(row)
         for row in _fetch_all(
             "SELECT ch.* FROM completion_history ch "
-            "LEFT JOIN schedule_blocks b ON b.id = ch.block_id "
+            "LEFT JOIN schedule_blocks b "
+            "  ON b.id = ch.block_id AND b.user_id = ch.user_id "
             "WHERE ch.user_id = %s AND ch.created_at >= %s "
+            "AND ch.outcome <> 'skipped' "
             "AND (ch.block_id IS NULL OR b.kind = 'focus') "
             "ORDER BY ch.created_at",
             (user_id, since),

@@ -8,6 +8,7 @@ changes. Entries are bounded and expire after a short TTL.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
@@ -70,16 +71,15 @@ class ResponseCache:
 
             self._entries.move_to_end(key)
             self.hits += 1
-            if isinstance(value, dict):
-                return dict(value)
-            if isinstance(value, list):
-                return list(value)
+            if isinstance(value, (dict, list)):
+                return copy.deepcopy(value)
             return value
 
     def set(self, key: str, value: Any, ttl: int | None = None) -> None:
+        stored = copy.deepcopy(value) if isinstance(value, (dict, list)) else value
         with self._lock:
             lifetime = max(1, DEFAULT_TTL if ttl is None else ttl)
-            self._entries[key] = (time.monotonic() + lifetime, value)
+            self._entries[key] = (time.monotonic() + lifetime, stored)
             self._entries.move_to_end(key)
             while len(self._entries) > self._max_entries:
                 self._entries.popitem(last=False)

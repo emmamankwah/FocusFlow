@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 import psycopg2
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from app.ai.rate_limit import ai_user_rate_limit
+from app.ai.rate_limit import ai_user_rate_limit, planner_user_rate_limit
 from app.authentication.security.current_user import get_current_user_id
 
 from . import repository as repo
@@ -22,6 +22,7 @@ from .schemas import (
     FixedEventIn,
     FixedEventListOut,
     FixedEventOut,
+    FixedEventUpdate,
     PlanOut,
     PlannerSettingsIn,
     PlannerSettingsOut,
@@ -53,7 +54,9 @@ SETTINGS_KEYS = (
 def _run(func, *args, **kwargs):
     try:
         return func(*args, **kwargs)
-    except repo.OverlapError as exc:
+    except repo.NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (repo.OverlapError, repo.ConflictError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ConnectionError as exc:
         raise HTTPException(
@@ -198,7 +201,7 @@ def get_settings(user_id: int = Depends(get_current_user_id)):
 @router.put("/settings", response_model=PlannerSettingsOut)
 def update_settings(
     payload: PlannerSettingsIn,
-    user_id: int = Depends(get_current_user_id),
+    user_id: int = Depends(planner_user_rate_limit),
 ):
     row = _run(service.update_settings, user_id, payload.model_dump())
     return _settings_json(row)
@@ -211,7 +214,7 @@ def list_tasks(user_id: int = Depends(get_current_user_id)):
 
 
 @router.post("/tasks", response_model=TaskOut, status_code=201)
-def create_task(payload: TaskIn, user_id: int = Depends(get_current_user_id)):
+def create_task(payload: TaskIn, user_id: int = Depends(planner_user_rate_limit)):
     row = _run(service.create_task, user_id, payload.model_dump())
     return _task_json(row)
 
@@ -226,7 +229,7 @@ def get_task(task_id: int, user_id: int = Depends(get_current_user_id)):
 def update_task(
     task_id: int,
     payload: TaskUpdate,
-    user_id: int = Depends(get_current_user_id),
+    user_id: int = Depends(planner_user_rate_limit),
 ):
     values = payload.model_dump(exclude_unset=True)
     row = _run(service.update_task, user_id, task_id, values)
@@ -234,7 +237,7 @@ def update_task(
 
 
 @router.delete("/tasks/{task_id}", status_code=204)
-def delete_task(task_id: int, user_id: int = Depends(get_current_user_id)):
+def delete_task(task_id: int, user_id: int = Depends(planner_user_rate_limit)):
     deleted = _run(service.delete_task, user_id, task_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Task not found.")
@@ -245,7 +248,7 @@ def delete_task(task_id: int, user_id: int = Depends(get_current_user_id)):
 def complete_task(
     task_id: int,
     payload: CompleteTaskIn,
-    user_id: int = Depends(get_current_user_id),
+    user_id: int = Depends(planner_user_rate_limit),
 ):
     row = _run(
         service.complete_task,
@@ -266,7 +269,7 @@ def get_availability(user_id: int = Depends(get_current_user_id)):
 @router.put("/availability", response_model=AvailabilityOut)
 def replace_availability(
     payload: AvailabilityIn,
-    user_id: int = Depends(get_current_user_id),
+    user_id: int = Depends(planner_user_rate_limit),
 ):
     windows = [window.model_dump() for window in payload.windows]
     rows = _run(service.replace_availability, user_id, windows)
@@ -282,7 +285,7 @@ def list_events(user_id: int = Depends(get_current_user_id)):
 @router.post("/events", response_model=FixedEventOut, status_code=201)
 def create_event(
     payload: FixedEventIn,
-    user_id: int = Depends(get_current_user_id),
+    user_id: int = Depends(planner_user_rate_limit),
 ):
     row = _run(service.create_event, user_id, payload.model_dump())
     return _event_json(row)
@@ -291,15 +294,16 @@ def create_event(
 @router.patch("/events/{event_id}", response_model=FixedEventOut)
 def update_event(
     event_id: int,
-    payload: FixedEventIn,
-    user_id: int = Depends(get_current_user_id),
+    payload: FixedEventUpdate,
+    user_id: int = Depends(planner_user_rate_limit),
 ):
-    row = _run(service.update_event, user_id, event_id, payload.model_dump())
+    values = payload.model_dump(exclude_unset=True)
+    row = _run(service.update_event, user_id, event_id, values)
     return _event_json(_require_event(row))
 
 
 @router.delete("/events/{event_id}", status_code=204)
-def delete_event(event_id: int, user_id: int = Depends(get_current_user_id)):
+def delete_event(event_id: int, user_id: int = Depends(planner_user_rate_limit)):
     deleted = _run(service.delete_event, user_id, event_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Event not found.")
@@ -322,7 +326,7 @@ def get_schedule(
 @router.post("/schedule/blocks", response_model=ScheduleBlockOut, status_code=201)
 def create_block(
     payload: ScheduleBlockCreate,
-    user_id: int = Depends(get_current_user_id),
+    user_id: int = Depends(planner_user_rate_limit),
 ):
     row = _run(service.create_block, user_id, payload.model_dump())
     return _block_json(row)
@@ -332,7 +336,7 @@ def create_block(
 def update_block(
     block_id: int,
     payload: ScheduleBlockUpdate,
-    user_id: int = Depends(get_current_user_id),
+    user_id: int = Depends(planner_user_rate_limit),
 ):
     values = payload.model_dump(exclude_unset=True)
     row = _run(service.update_block, user_id, block_id, values)
@@ -340,7 +344,7 @@ def update_block(
 
 
 @router.delete("/schedule/blocks/{block_id}", status_code=204)
-def delete_block(block_id: int, user_id: int = Depends(get_current_user_id)):
+def delete_block(block_id: int, user_id: int = Depends(planner_user_rate_limit)):
     deleted = _run(service.delete_block, user_id, block_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Block not found.")
@@ -354,7 +358,7 @@ def delete_block(block_id: int, user_id: int = Depends(get_current_user_id)):
 def complete_block(
     block_id: int,
     payload: CompleteBlockIn,
-    user_id: int = Depends(get_current_user_id),
+    user_id: int = Depends(planner_user_rate_limit),
 ):
     row = _run(
         service.complete_block,

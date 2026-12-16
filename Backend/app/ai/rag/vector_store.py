@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import time
+from collections import OrderedDict
 from threading import Lock
 
 from app.authentication.settings.db import database_connection
 
 _FINGERPRINT_TTL_SECONDS = 5
-_fingerprint_cache: dict[int, tuple[float, str]] = {}
+_FINGERPRINT_MAX_ENTRIES = 1024
+_fingerprint_cache: OrderedDict[int, tuple[float, str]] = OrderedDict()
 _fingerprint_lock = Lock()
 
 
@@ -162,7 +164,10 @@ def document_fingerprint(user_id: int) -> str:
     with _fingerprint_lock:
         cached = _fingerprint_cache.get(user_id)
         if cached is not None and cached[0] > now:
+            _fingerprint_cache.move_to_end(user_id)
             return cached[1]
+        if cached is not None:
+            _fingerprint_cache.pop(user_id, None)
 
     connection = _connect()
     try:
@@ -180,11 +185,12 @@ def document_fingerprint(user_id: int) -> str:
     finally:
         connection.close()
 
+    expires = time.monotonic() + _FINGERPRINT_TTL_SECONDS
     with _fingerprint_lock:
-        _fingerprint_cache[user_id] = (
-            time.monotonic() + _FINGERPRINT_TTL_SECONDS,
-            value,
-        )
+        _fingerprint_cache[user_id] = (expires, value)
+        _fingerprint_cache.move_to_end(user_id)
+        while len(_fingerprint_cache) > _FINGERPRINT_MAX_ENTRIES:
+            _fingerprint_cache.popitem(last=False)
     return value
 
 
@@ -220,7 +226,7 @@ def search_chunks(
                 "SELECT c.id, c.document_id, c.chunk_index, c.content, d.title, "
                 "1 - (c.embedding <=> %s::vector) AS score "
                 "FROM document_chunks c "
-                "JOIN documents d ON d.id = c.document_id "
+                "JOIN documents d ON d.id = c.document_id AND d.user_id = c.user_id "
                 "WHERE c.user_id = %s "
                 "AND d.status = 'ready' "
                 "AND (%s::bigint[] IS NULL OR c.document_id = ANY(%s::bigint[])) "
@@ -256,7 +262,7 @@ def search_keyword_chunks(
                 "SELECT c.id, c.document_id, c.chunk_index, c.content, d.title, "
                 "ts_rank_cd(c.search_vector, search_query.query) AS score "
                 "FROM document_chunks c "
-                "JOIN documents d ON d.id = c.document_id "
+                "JOIN documents d ON d.id = c.document_id AND d.user_id = c.user_id "
                 "CROSS JOIN search_query "
                 "WHERE c.user_id = %s "
                 "AND d.status = 'ready' "

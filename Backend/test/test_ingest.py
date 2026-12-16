@@ -136,7 +136,9 @@ class IngestTests(unittest.TestCase):
                 ingest.ingest_text(1, "Doc", "text")
 
         store.assert_not_called()
-        set_status.assert_called_once_with(9, 1, "failed", "boom")
+        set_status.assert_called_once_with(
+            9, 1, "failed", "Could not process the document."
+        )
 
     def test_rejects_oversized_file_before_extraction(self):
         with mock.patch.object(

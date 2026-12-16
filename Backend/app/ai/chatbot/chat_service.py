@@ -1,4 +1,6 @@
+import logging
 import os
+import threading
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -14,12 +16,18 @@ from app.ai.prompts import (
 # Backend/.env (parents: chatbot -> ai -> app -> Backend).
 load_dotenv(Path(__file__).resolve().parents[3] / ".env")
 
+logger = logging.getLogger(__name__)
+
 TEMPERATURES = {
     "planner": 0.3,
     "rag": 0.2,
     "default": 0.7,
 }
-MAX_REPLY_TOKENS = 450
+MAX_REPLY_TOKENS = 1024
+
+_client_lock = threading.Lock()
+_cached_client: OpenAI | None = None
+_cached_client_key: tuple[str | None, str | None] | None = None
 
 
 def normalise_mode(mode: str) -> str:
@@ -48,15 +56,35 @@ def get_llm_messages(
     return llm_messages
 
 
+def _normalise_base_url(base_url: str | None) -> str | None:
+    if not base_url:
+        return None
+    cleaned = base_url.strip().rstrip("/")
+    if not cleaned:
+        return None
+    if "openrouter.ai" in cleaned and not cleaned.endswith("/v1"):
+        cleaned = f"{cleaned}/api/v1"
+    return cleaned
+
+
 def get_client() -> OpenAI:
-    base_url = os.environ.get("OPENAI_BASE_URL")
-    if base_url and "openrouter.ai" in base_url and not base_url.endswith("/v1"):
-        base_url = f"{base_url.rstrip('/')}/api/v1"
-    return OpenAI(
-        api_key=os.environ.get("OPENAI_API_KEY"),
-        base_url=base_url,
-        timeout=60.0,
-    )
+    global _cached_client, _cached_client_key
+    api_key = os.environ.get("OPENAI_API_KEY")
+    base_url = _normalise_base_url(os.environ.get("OPENAI_BASE_URL"))
+    cache_key = (api_key, base_url)
+    if _cached_client is not None and _cached_client_key == cache_key:
+        return _cached_client
+
+    with _client_lock:
+        if _cached_client is not None and _cached_client_key == cache_key:
+            return _cached_client
+        _cached_client = OpenAI(
+            api_key=api_key,
+            base_url=base_url,
+            timeout=60.0,
+        )
+        _cached_client_key = cache_key
+        return _cached_client
 
 
 def get_reply(messages, context: str | None = None, mode: str = "planner") -> str:
@@ -67,8 +95,11 @@ def get_reply(messages, context: str | None = None, mode: str = "planner") -> st
         temperature=TEMPERATURES[mode],
         max_tokens=MAX_REPLY_TOKENS,
     )
-    msg = completion.choices[0].message
-    content = msg.content
-    if not content and hasattr(msg, "reasoning") and msg.reasoning:
-        content = msg.reasoning
+    choices = getattr(completion, "choices", None) or []
+    if not choices:
+        return ""
+    msg = choices[0].message
+    content = getattr(msg, "content", None)
+    # Never fall back to internal model reasoning traces (msg.reasoning), which
+    # can leak system prompt instructions to end users.
     return content or ""

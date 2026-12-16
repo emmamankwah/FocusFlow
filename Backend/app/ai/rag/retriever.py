@@ -8,6 +8,7 @@ from . import config, embeddings, vector_store
 
 _RRF_K = 60
 _CANDIDATE_MULTIPLIER = 2
+_RETRIEVER_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="rag-retrieve")
 
 
 def _search_vector(
@@ -76,22 +77,21 @@ def retrieve(
         document_ids = None
 
     candidate_k = top_k * _CANDIDATE_MULTIPLIER
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        vector_search = executor.submit(
-            _search_vector,
-            user_id,
-            query,
-            candidate_k,
-            document_ids,
-        )
-        keyword_search = executor.submit(
-            vector_store.search_keyword_chunks,
-            user_id=user_id,
-            query=query,
-            top_k=candidate_k,
-            document_ids=document_ids,
-        )
-        vector_rows = vector_search.result()
-        keyword_rows = keyword_search.result()
+    vector_search = _RETRIEVER_POOL.submit(
+        _search_vector,
+        user_id,
+        query,
+        candidate_k,
+        document_ids,
+    )
+    keyword_search = _RETRIEVER_POOL.submit(
+        vector_store.search_keyword_chunks,
+        user_id=user_id,
+        query=query,
+        top_k=candidate_k,
+        document_ids=document_ids,
+    )
+    vector_rows = vector_search.result()
+    keyword_rows = keyword_search.result()
 
     return _fuse_rankings(vector_rows, keyword_rows)[:top_k]

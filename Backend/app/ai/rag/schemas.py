@@ -1,8 +1,17 @@
 """Pydantic models for the RAG endpoints."""
 
 from datetime import datetime
+from typing import Annotated
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, BeforeValidator, Field
+
+
+def _strip_text(value):
+    return value.strip() if isinstance(value, str) else value
+
+
+StrippedTitle = Annotated[str, BeforeValidator(_strip_text)]
+PositiveDocId = Annotated[int, Field(gt=0)]
 
 
 class Source(BaseModel):
@@ -16,7 +25,7 @@ class Source(BaseModel):
 class RagQuery(BaseModel):
     query: str = Field(min_length=1, max_length=2000)
     topK: int | None = Field(default=None, ge=1, le=20)
-    documentIds: list[int] | None = None
+    documentIds: list[PositiveDocId] | None = Field(default=None, max_length=50)
 
 
 class RagResponse(BaseModel):
@@ -25,8 +34,8 @@ class RagResponse(BaseModel):
 
 
 class InlineDocument(BaseModel):
-    title: str = Field(min_length=1, max_length=200)
-    content: str = Field(min_length=1)
+    title: StrippedTitle = Field(min_length=1, max_length=200)
+    content: str = Field(min_length=1, max_length=500_000)
 
 
 class DocumentPublic(BaseModel):

@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 from datetime import datetime, time
-from typing import Literal
+from typing import Annotated, Literal
+from zoneinfo import ZoneInfo
 
 from pydantic import (
     AwareDatetime,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
+    field_validator,
     model_validator,
 )
 from pydantic.alias_generators import to_camel
@@ -22,6 +25,13 @@ Recurrence = Literal["none", "weekly"]
 Outcome = Literal["completed", "partial", "skipped"]
 
 
+def _strip_str(value):
+    return value.strip() if isinstance(value, str) else value
+
+
+StrippedStr = Annotated[str, BeforeValidator(_strip_str)]
+
+
 class ApiModel(BaseModel):
     model_config = ConfigDict(
         alias_generator=to_camel,
@@ -31,16 +41,16 @@ class ApiModel(BaseModel):
 
 
 class TaskIn(ApiModel):
-    title: str = Field(min_length=1, max_length=200)
-    course: str | None = Field(default=None, max_length=120)
+    title: StrippedStr = Field(min_length=1, max_length=200)
+    course: StrippedStr | None = Field(default=None, max_length=120)
     due_at: AwareDatetime | None = None
     estimated_minutes: int = Field(default=60, ge=5, le=1440)
     priority: int = Field(default=3, ge=1, le=5)
 
 
 class TaskUpdate(ApiModel):
-    title: str | None = Field(default=None, min_length=1, max_length=200)
-    course: str | None = Field(default=None, max_length=120)
+    title: StrippedStr | None = Field(default=None, min_length=1, max_length=200)
+    course: StrippedStr | None = Field(default=None, max_length=120)
     due_at: AwareDatetime | None = None
     estimated_minutes: int | None = Field(default=None, ge=5, le=1440)
     priority: int | None = Field(default=None, ge=1, le=5)
@@ -80,7 +90,7 @@ class AvailabilityWindowOut(ApiModel):
 
 
 class AvailabilityIn(ApiModel):
-    windows: list[AvailabilityWindowIn]
+    windows: list[AvailabilityWindowIn] = Field(max_length=50)
 
 
 class AvailabilityOut(ApiModel):
@@ -92,7 +102,7 @@ class TaskListOut(ApiModel):
 
 
 class FixedEventIn(ApiModel):
-    title: str = Field(min_length=1, max_length=200)
+    title: StrippedStr = Field(min_length=1, max_length=200)
     recurrence: Recurrence = "none"
     start_at: AwareDatetime | None = None
     end_at: AwareDatetime | None = None
@@ -115,6 +125,16 @@ class FixedEventIn(ApiModel):
         return self
 
 
+class FixedEventUpdate(ApiModel):
+    title: StrippedStr | None = Field(default=None, min_length=1, max_length=200)
+    recurrence: Recurrence | None = None
+    start_at: AwareDatetime | None = None
+    end_at: AwareDatetime | None = None
+    weekday: int | None = Field(default=None, ge=0, le=6)
+    start_time: time | None = None
+    end_time: time | None = None
+
+
 class FixedEventOut(ApiModel):
     id: int
     title: str
@@ -133,13 +153,22 @@ class FixedEventListOut(ApiModel):
 
 
 class PlannerSettingsIn(ApiModel):
-    timezone: str = Field(default="UTC", min_length=1, max_length=64)
+    timezone: StrippedStr = Field(default="UTC", min_length=1, max_length=64)
     horizon_days: int = Field(default=14, ge=1, le=60)
     max_block_minutes: int = Field(default=90, ge=15, le=240)
     min_block_minutes: int = Field(default=25, ge=5, le=120)
     break_minutes: int = Field(default=10, ge=0, le=60)
     daily_goal_minutes: int = Field(default=240, ge=0, le=1440)
     weekly_goal_minutes: int = Field(default=1500, ge=0, le=10080)
+
+    @field_validator("timezone")
+    @classmethod
+    def _validate_timezone(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except Exception as exc:
+            raise ValueError(f"Unknown IANA timezone: {value}") from exc
+        return value
 
     @model_validator(mode="after")
     def _check_blocks(self):
@@ -166,11 +195,11 @@ class ScheduleBlockOut(ApiModel):
 
 
 class ScheduleBlockCreate(ApiModel):
-    title: str = Field(min_length=1, max_length=200)
+    title: StrippedStr = Field(min_length=1, max_length=200)
     start_at: AwareDatetime
     end_at: AwareDatetime
     kind: BlockKind = "focus"
-    task_id: int | None = None
+    task_id: int | None = Field(default=None, gt=0)
 
     @model_validator(mode="after")
     def _check_order(self):
@@ -180,7 +209,7 @@ class ScheduleBlockCreate(ApiModel):
 
 
 class ScheduleBlockUpdate(ApiModel):
-    title: str | None = Field(default=None, min_length=1, max_length=200)
+    title: StrippedStr | None = Field(default=None, min_length=1, max_length=200)
     start_at: AwareDatetime | None = None
     end_at: AwareDatetime | None = None
     kind: BlockKind | None = None
