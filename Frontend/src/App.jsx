@@ -3,6 +3,7 @@ import { Route, Routes } from 'react-router-dom'
 import ScrollToTop from './components/ScrollToTop.jsx'
 import PageLoader from './components/PageLoader.jsx'
 import ProtectedRoute from './components/ProtectedRoute.jsx'
+import AdminRoute from './components/AdminRoute.jsx'
 import GuestRoute from './components/GuestRoute.jsx'
 
 const Landing = lazy(() => import('./pages/Landing/Landing.jsx'))
@@ -12,6 +13,7 @@ const VerifyEmail = lazy(() => import('./pages/Auth/VerifyEmail.jsx'))
 const ForgotPassword = lazy(() => import('./pages/Auth/ForgotPassword.jsx'))
 const ResetPassword = lazy(() => import('./pages/Auth/ResetPassword.jsx'))
 const Dashboard = lazy(() => import('./pages/Dashboard/Dashboard.jsx'))
+const AdminDashboard = lazy(() => import('./pages/Admin/AdminDashboard.jsx'))
 const AiPlanner = lazy(() => import('./pages/Dashboard/AiPlanner.jsx'))
 const NotFound = lazy(() => import('./pages/NotFound.jsx'))
 
@@ -34,6 +36,10 @@ export default function App() {
           <Route path="/dashboard" element={<Dashboard />} />
           <Route path="/ai-planner" element={<AiPlanner />} />
           <Route path="/planner" element={<AiPlanner />} />
+        </Route>
+
+        <Route element={<AdminRoute />}>
+          <Route path="/admin" element={<AdminDashboard />} />
         </Route>
 
         <Route path="*" element={<NotFound />} />
