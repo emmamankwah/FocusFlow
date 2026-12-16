@@ -54,5 +54,6 @@ def bypass_rate_limiters():
         mock.patch.object(_svc, "email_change_send_limiter",   cooldown_stub),
         mock.patch.object(_svc, "email_change_verify_limiter", free_stub),
         mock.patch.object(_ai_limits, "ai_request_limiter",    free_stub),
+        mock.patch.object(_ai_limits, "planner_mutation_limiter", free_stub),
     ):
         yield

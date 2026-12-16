@@ -13,7 +13,7 @@ load_dotenv(Path(__file__).resolve().parents[3] / ".env")
 
 JWT_ALGORITHM = "HS256"
 JWT_SECRET = os.getenv("JWT_SECRET", "")
-JWT_EXPIRE_MINUTES = int(os.getenv("JWT_EXPIRE_MINUTES", "60"))
+JWT_EXPIRE_MINUTES = int(os.getenv("JWT_EXPIRE_MINUTES", "15"))
 JWT_MIN_SECRET_LENGTH = 32
 
 TOKEN_TYPE = "access"

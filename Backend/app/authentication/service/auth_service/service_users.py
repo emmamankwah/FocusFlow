@@ -25,9 +25,11 @@ from app.authentication.model.user import (
 )
 from app.authentication.repository.authentication.user_repo import (
     clear_otp,
+    create_auth_session,
     delete_pending_email_change,
     delete_pending_user,
     email_in_use_exact,
+    get_active_session_user_id,
     get_pending_email_change,
     get_pending_user,
     get_user_by_email,
@@ -36,7 +38,9 @@ from app.authentication.repository.authentication.user_repo import (
     increment_attempts,
     increment_email_change_attempts,
     move_pending_user_to_users,
+    resolve_effective_role,
     revoke_user_sessions,
+    rotate_auth_session,
     save_otp,
     save_pending_email_change,
     save_pending_user,
@@ -52,6 +56,12 @@ from app.authentication.security.secure_users import (
     hash_password,
     verify_password,
     secure_verify_otp,
+)
+from app.authentication.security.sessions import (
+    generate_family_id,
+    generate_refresh_token,
+    hash_refresh_token,
+    refresh_expiry,
 )
 from app.authentication.security.token import create_access_token
 from app.authentication.utilities.authentication_user.mail import (
@@ -341,7 +351,28 @@ def register_user(
     return {"message": "Verification code sent. Check your email."}
 
 
-def login_user(user: UserLogin, client_ip: str | None = None) -> Dict[str, str]:
+def _issue_refresh_session(
+    user_id: int,
+    client_ip: str | None = None,
+    user_agent: str | None = None,
+) -> str:
+    raw_refresh = generate_refresh_token()
+    create_auth_session(
+        user_id=user_id,
+        family_id=generate_family_id(),
+        token_hash=hash_refresh_token(raw_refresh),
+        expires_at=refresh_expiry(),
+        ip_address=client_ip,
+        user_agent=user_agent,
+    )
+    return raw_refresh
+
+
+def login_user(
+    user: UserLogin,
+    client_ip: str | None = None,
+    user_agent: str | None = None,
+) -> Dict[str, object]:
     email = user.email.strip()
     email_key = _rate_limit_key(email)
     ip_key = _rate_limit_key(client_ip or "unknown")
@@ -371,22 +402,88 @@ def login_user(user: UserLogin, client_ip: str | None = None) -> Dict[str, str]:
         login_ip_failure_limiter.hit(ip_key)
         return {"error": "Invalid email or password."}
 
+    user_id = int(existing_user["id"])
     token = create_access_token(
-        str(existing_user["id"]),
+        str(user_id),
         int(existing_user.get("token_version") or 0),
+    )
+    raw_refresh = _issue_refresh_session(
+        user_id,
+        client_ip=client_ip,
+        user_agent=user_agent,
     )
     return {
         "message": "Login successful.",
         "access_token": token,
         "token_type": "bearer",
+        "_refresh_token": raw_refresh,
     }
 
 
-def logout_user(user_id: int) -> Dict[str, str]:
+def refresh_user_session(
+    raw_refresh_token: str | None,
+    client_ip: str | None = None,
+    user_agent: str | None = None,
+) -> Dict[str, object]:
+    """Rotate a refresh token cookie and mint a fresh short-lived access token."""
+    if not raw_refresh_token:
+        return {
+            "error": "Not authenticated.",
+            "_status": 401,
+            "_clear_cookies": True,
+        }
+
+    old_hash = hash_refresh_token(raw_refresh_token)
+    new_raw_refresh = generate_refresh_token()
+    new_hash = hash_refresh_token(new_raw_refresh)
+
+    result = rotate_auth_session(
+        old_hash,
+        new_hash,
+        refresh_expiry(),
+        ip_address=client_ip,
+        user_agent=user_agent,
+    )
+    status = result.get("status")
+    if status == "reused":
+        logger.warning(
+            "Refresh token reuse detected for user %s; session family revoked.",
+            result.get("user_id"),
+        )
+        return {
+            "error": "Session invalidated. Please log in again.",
+            "_status": 401,
+            "_clear_cookies": True,
+        }
+    if status != "ok":
+        return {
+            "error": "Session expired. Please log in again.",
+            "_status": 401,
+            "_clear_cookies": True,
+        }
+
+    access_token = create_access_token(
+        str(result["user_id"]),
+        int(result["token_version"]),
+    )
+    return {
+        "access_token": access_token,
+        "token_type": "bearer",
+        "_refresh_token": new_raw_refresh,
+    }
+
+
+def resolve_user_id_from_refresh_cookie(raw_refresh_token: str | None) -> int | None:
+    if not raw_refresh_token:
+        return None
+    return get_active_session_user_id(hash_refresh_token(raw_refresh_token))
+
+
+def logout_user(user_id: int) -> Dict[str, object]:
     token_version = revoke_user_sessions(user_id)
     if token_version is None:
-        return {"error": "User not found."}
-    return {"message": "Logged out."}
+        return {"error": "User not found.", "_clear_cookies": True}
+    return {"message": "Logged out.", "_clear_cookies": True}
 
 
 def get_profile(user_id: int) -> Dict[str, object]:
@@ -402,6 +499,7 @@ def get_profile(user_id: int) -> Dict[str, object]:
         username=user["username"],
         email=user["email"],
         user_type=user["user_type"],
+        role=resolve_effective_role(user),
     )
     return profile.model_dump()
 
@@ -425,12 +523,15 @@ def update_profile(
     if username_in_use(username, exclude_user_id=user_id):
         return {"error": "Username already taken."}
 
-    update_user_profile(
-        user_id,
-        user_data.firstName,
-        user_data.lastName,
-        username,
-    )
+    try:
+        update_user_profile(
+            user_id,
+            user_data.firstName,
+            user_data.lastName,
+            username,
+        )
+    except ValueError as exc:
+        return {"error": str(exc)}
     return get_profile(user_id)
 
 
@@ -438,6 +539,8 @@ def change_password(
     user_id: int,
     old_password: str,
     new_password: str,
+    client_ip: str | None = None,
+    user_agent: str | None = None,
 ) -> Dict[str, object]:
     pw_key = f"user:{user_id}"
     wait = password_verify_limiter.retry_after(pw_key)
@@ -467,10 +570,16 @@ def change_password(
         return {"error": "User not found."}
 
     token = create_access_token(str(user_id), token_version)
+    raw_refresh = _issue_refresh_session(
+        user_id,
+        client_ip=client_ip,
+        user_agent=user_agent,
+    )
     return {
         "message": "Password changed successfully.",
         "access_token": token,
         "token_type": "bearer",
+        "_refresh_token": raw_refresh,
     }
 
 
@@ -549,7 +658,12 @@ def request_email_change(
     return {"message": "Verification code sent to the new email."}
 
 
-def verify_email_change(user_id: int, otp: str) -> Dict[str, object]:
+def verify_email_change(
+    user_id: int,
+    otp: str,
+    client_ip: str | None = None,
+    user_agent: str | None = None,
+) -> Dict[str, object]:
     pending = get_pending_email_change(user_id)
 
     if not pending:
@@ -615,11 +729,17 @@ def verify_email_change(user_id: int, otp: str) -> Dict[str, object]:
         return profile
 
     token = create_access_token(str(user_id), token_version)
+    raw_refresh = _issue_refresh_session(
+        user_id,
+        client_ip=client_ip,
+        user_agent=user_agent,
+    )
     return {
         **profile,
         "message": "Email changed successfully.",
         "access_token": token,
         "token_type": "bearer",
+        "_refresh_token": raw_refresh,
     }
 
 
@@ -672,6 +792,9 @@ def verify_reset_otp(
     if error_check:
         return {"error": error_check}
 
+    if not get_user_by_email(email):
+        return {"error": RESET_OTP_ERROR}
+
     return {"message": "Verification code accepted."}
 
 
@@ -685,11 +808,10 @@ def resend_otp(
 
     email = email.strip()
 
-    if get_user_otp(email) is None:
-        return {"error": "No registration found for this email."}
-
-    if not get_pending_user(email) and not get_user_by_email(email):
-        clear_otp(email)
+    # Only resend for active pending registrations. Password-reset resends must
+    # go through /forgot-password so this endpoint cannot be abused as an
+    # account-existence oracle for verified users.
+    if not get_pending_user(email):
         return {"error": "No registration found for this email."}
 
     try:
@@ -697,7 +819,8 @@ def resend_otp(
     except OtpRateLimited as exc:
         return {
             "error": "Too many verification emails requested. "
-            f"Try again in {_wait_text(exc.retry_after)}."
+            f"Try again in {_wait_text(exc.retry_after)}.",
+            "retryAfter": int(exc.retry_after + 0.999),
         }
     except Exception:
         logger.exception("Could not resend verification email to %s", email)

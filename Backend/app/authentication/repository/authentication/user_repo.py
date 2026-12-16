@@ -71,12 +71,68 @@ def get_user_by_email(email:str) -> dict |None:
         connection.close()
 
 
+def _admin_emails() -> set[str]:
+    raw = os.getenv("ADMIN_EMAILS", "")
+    return {
+        item.strip().lower()
+        for item in raw.split(",")
+        if item.strip()
+    }
+
+
+def resolve_effective_role(user_row: dict | None) -> str:
+    if not user_row:
+        return "user"
+    if (user_row.get("role") or "").strip().lower() == "admin":
+        return "admin"
+    email = (user_row.get("email") or "").strip().lower()
+    if email and email in _admin_emails():
+        return "admin"
+    return "user"
+
+
+def is_user_admin(user_id: int) -> bool:
+    connection = _connect()
+    try:
+        with connection.cursor(cursor_factory=RealDictCursor) as cursor:
+            cursor.execute(
+                "SELECT email, COALESCE(role, 'user') AS role FROM users WHERE id = %s",
+                (user_id,),
+            )
+            row = cursor.fetchone()
+            return resolve_effective_role(dict(row) if row else None) == "admin"
+    finally:
+        connection.close()
+
+
+def set_user_role(user_id: int, role: str) -> dict | None:
+    if role not in {"user", "admin"}:
+        raise ValueError("Invalid role.")
+    connection = _connect()
+    try:
+        with connection.cursor(cursor_factory=RealDictCursor) as cursor:
+            cursor.execute(
+                "UPDATE users SET role = %s WHERE id = %s "
+                "RETURNING id, first_name, last_name, username, email, user_type, role",
+                (role, user_id),
+            )
+            row = cursor.fetchone()
+        connection.commit()
+        return dict(row) if row else None
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+
 def get_user_by_id(user_id: int) -> dict | None:
     connection = _connect()
     try:
         with connection.cursor(cursor_factory=RealDictCursor) as cursor:
             cursor.execute(
                 "SELECT u.id, u.first_name, u.last_name, u.email, u.username, u.user_type, "
+                "COALESCE(u.role, 'user') AS role, "
                 "u.password, COALESCE(v.version, 0) AS token_version "
                 "FROM users u "
                 "LEFT JOIN user_token_versions v ON v.user_id = u.id "
@@ -307,6 +363,7 @@ def update_user_password(email: str, hashed_password: str) -> int | None:
                 (hashed_password, user_id),
             )
             token_version = _bump_token_version(cursor, user_id)
+            _revoke_auth_sessions_for_user(cursor, user_id)
             cursor.execute("DELETE FROM otp_table WHERE email = %s", (email,))
         connection.commit()
         return token_version
@@ -330,6 +387,7 @@ def update_user_password_by_id(user_id: int, hashed_password: str) -> int | None
                 connection.rollback()
                 return None
             token_version = _bump_token_version(cursor, user_id)
+            _revoke_auth_sessions_for_user(cursor, user_id)
         connection.commit()
         return token_version
     except Exception:
@@ -349,6 +407,11 @@ def update_user_profile(user_id: int, first_name, last_name, username):
                 (first_name, last_name, username, user_id),
             )
         connection.commit()
+    except psycopg2.errors.UniqueViolation as exc:
+        connection.rollback()
+        if exc.diag.constraint_name == "users_username_key":
+            raise ValueError("Username already taken.") from exc
+        raise
     except Exception:
         connection.rollback()
         raise
@@ -384,8 +447,16 @@ def _bump_token_version(cursor, user_id: int) -> int:
     return cursor.fetchone()["version"]
 
 
+def _revoke_auth_sessions_for_user(cursor, user_id: int) -> None:
+    cursor.execute(
+        "UPDATE auth_sessions SET revoked_at = now() "
+        "WHERE user_id = %s AND revoked_at IS NULL",
+        (user_id,),
+    )
+
+
 def revoke_user_sessions(user_id: int) -> int | None:
-    """Invalidate every access token issued to ``user_id``."""
+    """Invalidate every access token and refresh session issued to ``user_id``."""
     connection = _connect()
     try:
         with connection.cursor() as cursor:
@@ -394,8 +465,170 @@ def revoke_user_sessions(user_id: int) -> int | None:
                 connection.rollback()
                 return None
             token_version = _bump_token_version(cursor, user_id)
+            _revoke_auth_sessions_for_user(cursor, user_id)
         connection.commit()
         return token_version
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+
+def create_auth_session(
+    user_id: int,
+    family_id: str,
+    token_hash: str,
+    expires_at,
+    *,
+    ip_address: str | None = None,
+    user_agent: str | None = None,
+) -> int:
+    """Persist a hashed refresh-token session record."""
+    connection = _connect()
+    try:
+        with connection.cursor(cursor_factory=RealDictCursor) as cursor:
+            cursor.execute(
+                "DELETE FROM auth_sessions "
+                "WHERE user_id = %s AND (expires_at < now() - interval '7 days')",
+                (user_id,),
+            )
+            cursor.execute(
+                """
+                INSERT INTO auth_sessions
+                    (user_id, family_id, token_hash, expires_at, ip_address, user_agent)
+                VALUES (%s, %s, %s, %s, %s, %s)
+                RETURNING id
+                """,
+                (
+                    user_id,
+                    family_id,
+                    token_hash,
+                    expires_at,
+                    (ip_address or "")[:64] or None,
+                    (user_agent or "")[:255] or None,
+                ),
+            )
+            row = cursor.fetchone()
+        connection.commit()
+        return int(row["id"])
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+
+def get_active_session_user_id(token_hash: str) -> int | None:
+    """Return user_id if ``token_hash`` matches an active, unexpired session."""
+    connection = _connect()
+    try:
+        with connection.cursor(cursor_factory=RealDictCursor) as cursor:
+            cursor.execute(
+                "SELECT user_id FROM auth_sessions "
+                "WHERE token_hash = %s AND revoked_at IS NULL AND expires_at > now()",
+                (token_hash,),
+            )
+            row = cursor.fetchone()
+            return int(row["user_id"]) if row else None
+    finally:
+        connection.close()
+
+
+def rotate_auth_session(
+    old_token_hash: str,
+    new_token_hash: str,
+    new_expires_at,
+    *,
+    ip_address: str | None = None,
+    user_agent: str | None = None,
+) -> dict:
+    """Atomically rotate a refresh session; revoke entire family on token reuse."""
+    connection = _connect()
+    try:
+        with connection.cursor(cursor_factory=RealDictCursor) as cursor:
+            cursor.execute(
+                "SELECT id, user_id, family_id, expires_at, revoked_at "
+                "FROM auth_sessions WHERE token_hash = %s FOR UPDATE",
+                (old_token_hash,),
+            )
+            session = cursor.fetchone()
+            if session is None:
+                connection.rollback()
+                return {"status": "invalid"}
+
+            user_id = int(session["user_id"])
+            family_id = session["family_id"]
+
+            if session["revoked_at"] is not None:
+                # Reuse of a rotated/revoked refresh token indicates potential theft:
+                # revoke the entire token family and invalidate active access tokens.
+                cursor.execute(
+                    "UPDATE auth_sessions SET revoked_at = now() "
+                    "WHERE family_id = %s AND revoked_at IS NULL",
+                    (family_id,),
+                )
+                _bump_token_version(cursor, user_id)
+                connection.commit()
+                return {"status": "reused", "user_id": user_id}
+
+            cursor.execute(
+                "SELECT (expires_at <= now()) AS is_expired FROM auth_sessions WHERE id = %s",
+                (session["id"],),
+            )
+            exp_row = cursor.fetchone()
+            if exp_row and exp_row["is_expired"]:
+                cursor.execute(
+                    "UPDATE auth_sessions SET revoked_at = now() WHERE id = %s",
+                    (session["id"],),
+                )
+                connection.commit()
+                return {"status": "expired"}
+
+            cursor.execute(
+                "SELECT u.id, COALESCE(v.version, 0) AS token_version "
+                "FROM users u "
+                "LEFT JOIN user_token_versions v ON v.user_id = u.id "
+                "WHERE u.id = %s",
+                (user_id,),
+            )
+            user_row = cursor.fetchone()
+            if user_row is None:
+                connection.rollback()
+                return {"status": "invalid"}
+
+            cursor.execute(
+                """
+                INSERT INTO auth_sessions
+                    (user_id, family_id, token_hash, expires_at, ip_address, user_agent)
+                VALUES (%s, %s, %s, %s, %s, %s)
+                RETURNING id
+                """,
+                (
+                    user_id,
+                    family_id,
+                    new_token_hash,
+                    new_expires_at,
+                    (ip_address or "")[:64] or None,
+                    (user_agent or "")[:255] or None,
+                ),
+            )
+            new_row = cursor.fetchone()
+            new_id = int(new_row["id"])
+
+            cursor.execute(
+                "UPDATE auth_sessions "
+                "SET revoked_at = now(), last_used_at = now(), replaced_by_id = %s "
+                "WHERE id = %s",
+                (new_id, session["id"]),
+            )
+        connection.commit()
+        return {
+            "status": "ok",
+            "user_id": user_id,
+            "token_version": int(user_row["token_version"]),
+            "family_id": family_id,
+        }
     except Exception:
         connection.rollback()
         raise
@@ -600,6 +833,7 @@ def update_user_email_and_bump_version(user_id: int, new_email: str) -> int:
                 (new_email, user_id),
             )
             token_version = _bump_token_version(cursor, user_id)
+            _revoke_auth_sessions_for_user(cursor, user_id)
             cursor.execute(
                 "DELETE FROM otp_table WHERE email IN (%s, %s)",
                 (old_email, new_email),

@@ -157,3 +157,4 @@ class UserPublic(BaseModel):
     username: str
     email: str
     user_type: Literal["student", "working_professional", "both", "other"]
+    role: Literal["user", "admin"] = "user"

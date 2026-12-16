@@ -4,7 +4,10 @@ import psycopg2
 from fastapi import Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from app.authentication.repository.authentication.user_repo import get_token_version
+from app.authentication.repository.authentication.user_repo import (
+    get_token_version,
+    is_user_admin,
+)
 from app.authentication.security.token import decode_access_token
 
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -48,4 +51,16 @@ def get_current_user_id(
             detail="Token has been invalidated. Please log in again.",
         )
 
+    return user_id
+
+
+def require_admin_user_id(user_id: int = Depends(get_current_user_id)) -> int:
+    """Require an authenticated user with admin privileges."""
+    try:
+        allowed = is_user_admin(user_id)
+    except (ConnectionError, psycopg2.Error):
+        raise HTTPException(status_code=503, detail="Authentication unavailable.")
+
+    if not allowed:
+        raise HTTPException(status_code=403, detail="Admin access required.")
     return user_id

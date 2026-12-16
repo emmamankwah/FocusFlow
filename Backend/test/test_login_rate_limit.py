@@ -121,6 +121,7 @@ def test_successful_login_does_not_consume_budget(client):
         mock.patch.object(
             service_users, "create_access_token", return_value="token"
         ),
+        mock.patch.object(service_users, "create_auth_session", return_value=1),
     ):
         response = _login(client, "user@example.com", password="Correct!123")
 

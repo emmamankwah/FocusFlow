@@ -27,8 +27,10 @@ EXPECTED_TABLES = {
     "completion_history",
     "conversations",
     "conversation_messages",
+    "auth_sessions",
+    "ingestion_jobs",
 }
-EXPECTED_MIGRATION_VERSIONS = {"000", "001", "002", "003", "004", "005", "006", "007"}
+EXPECTED_MIGRATION_VERSIONS = {"000", "001", "002", "003", "004", "005", "006", "007", "008", "009"}
 
 
 def _discover_migrations() -> list[dict]:
@@ -98,6 +100,12 @@ class SchemaContractTests(unittest.TestCase):
             ("document_chunks", "search_vector"),
             ("conversations", "user_id"),
             ("conversation_messages", "conversation_id"),
+            ("users", "role"),
+            ("users", "created_at"),
+            ("auth_sessions", "token_hash"),
+            ("auth_sessions", "family_id"),
+            ("ingestion_jobs", "document_id"),
+            ("ingestion_jobs", "status"),
         }
         missing = sorted(required - columns)
         self.assertEqual(missing, [], f"Missing columns: {missing}")

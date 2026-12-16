@@ -2,8 +2,9 @@
 
 import re
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
+from fastapi.security import HTTPAuthorizationCredentials
 
 from app.authentication.model.user import (
     ChangePassword,
@@ -17,19 +18,29 @@ from app.authentication.model.user import (
     UserProfileUpdate,
     UserRegister,
 )
-from app.authentication.security.current_user import get_current_user_id
+from app.authentication.security.current_user import bearer_scheme, get_current_user_id
 from app.authentication.security.rate_limit import extract_client_ip
+from app.authentication.security.sessions import (
+    CSRF_COOKIE_NAME,
+    CSRF_HEADER_NAME,
+    REFRESH_COOKIE_NAME,
+    clear_session_cookies,
+    set_session_cookies,
+    validate_csrf,
+)
 from app.authentication.service.auth_service.service_users import (
     cancel_email_change as cancel_email_change_user,
     change_password as change_password_user,
     get_profile as get_profile_user,
     login_user,
     logout_user,
+    refresh_user_session,
     register_user,
     request_email_change as request_email_change_user,
     request_otp,
     resend_otp,
     reset_password,
+    resolve_user_id_from_refresh_cookie,
     update_profile as update_profile_user,
     verify_email_change as verify_email_change_user,
     verify_otp,
@@ -40,6 +51,7 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 
 
 _RETRY_AFTER_RE = re.compile(r"(\d+)\s+(second|minute)", re.IGNORECASE)
+_INTERNAL_KEYS = {"retryAfter", "_refresh_token", "_clear_cookies", "_status"}
 
 
 def _retry_after_seconds(message: str, result: dict) -> int | None:
@@ -55,13 +67,29 @@ def _retry_after_seconds(message: str, result: dict) -> int | None:
 
 
 def _auth_response(result: dict):
-    """Keep service error bodies stable while returning an appropriate status."""
+    """Keep service error bodies stable while returning an appropriate status and cookies."""
+    refresh_token = result.get("_refresh_token")
+    clear_cookies = bool(result.get("_clear_cookies"))
+    explicit_status = result.get("_status")
     error = result.get("error")
-    if not error:
-        return result
 
-    message = error.lower()
-    if "too many" in message:
+    body = {key: value for key, value in result.items() if key not in _INTERNAL_KEYS}
+
+    if not error:
+        if refresh_token or clear_cookies or explicit_status:
+            response = JSONResponse(status_code=int(explicit_status or 200), content=body)
+            if refresh_token:
+                csrf = set_session_cookies(response, str(refresh_token))
+                response.headers[CSRF_HEADER_NAME] = csrf
+            elif clear_cookies:
+                clear_session_cookies(response)
+            return response
+        return body
+
+    message = str(error).lower()
+    if explicit_status:
+        status_code = int(explicit_status)
+    elif "too many" in message:
         status_code = 429
     elif "could not" in message or "unavailable" in message:
         status_code = 503
@@ -76,7 +104,7 @@ def _auth_response(result: dict):
         # The Bearer token is still valid, so this is authorization, not
         # authentication. A 401 here would make clients discard the session.
         status_code = 403
-    elif "invalid email or password" in message:
+    elif "invalid email or password" in message or "not authenticated" in message:
         status_code = 401
     else:
         status_code = 400
@@ -87,13 +115,19 @@ def _auth_response(result: dict):
         if retry_after is not None:
             headers["Retry-After"] = str(retry_after)
 
-    body = {key: value for key, value in result.items() if key != "retryAfter"}
-    return JSONResponse(status_code=status_code, content=body, headers=headers)
+    response = JSONResponse(status_code=status_code, content=body, headers=headers)
+    if clear_cookies:
+        clear_session_cookies(response)
+    return response
 
 
 def _client_ip(request: Request) -> str:
     peer = request.client.host if request.client else None
     return extract_client_ip(peer, request.headers.get("x-forwarded-for"))
+
+
+def _user_agent(request: Request) -> str | None:
+    return request.headers.get("user-agent")
 
 
 @router.post("/register")
@@ -103,11 +137,61 @@ def register(user_data: UserRegister, request: Request):
 
 @router.post("/login")
 def login(user: UserLogin, request: Request):
-    return _auth_response(login_user(user, _client_ip(request)))
+    return _auth_response(
+        login_user(user, _client_ip(request), _user_agent(request))
+    )
+
+
+@router.get("/csrf")
+def csrf_token(request: Request):
+    """Expose the double-submit CSRF cookie value to allowlisted CORS origins."""
+    token = (request.cookies.get(CSRF_COOKIE_NAME) or "").strip()
+    return {"csrf_token": token}
+
+
+@router.post("/refresh")
+def refresh(request: Request):
+    raw_refresh = request.cookies.get(REFRESH_COOKIE_NAME)
+    if not raw_refresh:
+        return JSONResponse(
+            status_code=401,
+            content={"error": "Not authenticated."},
+        )
+    if not validate_csrf(request):
+        return JSONResponse(
+            status_code=403,
+            content={"error": "Invalid CSRF token."},
+        )
+    return _auth_response(
+        refresh_user_session(raw_refresh, _client_ip(request), _user_agent(request))
+    )
 
 
 @router.post("/logout")
-def logout(user_id: int = Depends(get_current_user_id)):
+def logout(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+):
+    if credentials is not None:
+        user_id = get_current_user_id(credentials)
+    else:
+        raw_refresh = request.cookies.get(REFRESH_COOKIE_NAME)
+        if not raw_refresh:
+            raise HTTPException(status_code=401, detail="Not authenticated.")
+        if not validate_csrf(request):
+            return JSONResponse(
+                status_code=403,
+                content={"error": "Invalid CSRF token."},
+            )
+        user_id = resolve_user_id_from_refresh_cookie(raw_refresh)
+        if user_id is None:
+            response = JSONResponse(
+                status_code=401,
+                content={"error": "Not authenticated."},
+            )
+            clear_session_cookies(response)
+            return response
+
     return _auth_response(logout_user(user_id))
 
 
@@ -177,9 +261,17 @@ def request_email_change(
 @router.post("/profile/email/verify")
 def verify_email_change(
     payload: EmailChangeVerification,
+    request: Request,
     user_id: int = Depends(get_current_user_id),
 ):
-    return _auth_response(verify_email_change_user(user_id, payload.otp))
+    return _auth_response(
+        verify_email_change_user(
+            user_id,
+            payload.otp,
+            _client_ip(request),
+            _user_agent(request),
+        )
+    )
 
 
 @router.delete("/profile/email")
@@ -192,6 +284,7 @@ def cancel_email_change(
 @router.post("/change-password")
 def change_password(
     payload: ChangePassword,
+    request: Request,
     user_id: int = Depends(get_current_user_id),
 ):
     return _auth_response(
@@ -199,5 +292,7 @@ def change_password(
             user_id,
             payload.oldPassword,
             payload.newPassword,
+            _client_ip(request),
+            _user_agent(request),
         )
     )
