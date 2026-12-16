@@ -46,7 +46,7 @@ export default function Navbar() {
         scrolled ? 'border-line bg-canvas/85' : 'border-transparent bg-canvas/40'
       }`}
     >
-      <nav className="mx-auto flex max-w-[1180px] items-center justify-between px-7 py-4">
+      <nav className="mx-auto flex max-w-[1180px] items-center justify-between px-4 py-3.5 sm:px-7 sm:py-4">
         <Link to="/" className="text-[1.1rem] font-bold tracking-[-0.01em] text-ink">
           Focus<span className="text-amber">Flow</span>
         </Link>
@@ -103,7 +103,7 @@ export default function Navbar() {
             transition={{ duration: 0.25 }}
             className="overflow-hidden border-t border-line bg-canvas lg:hidden"
           >
-            <div className="flex flex-col gap-4 px-7 py-6">
+            <div className="flex flex-col gap-4 px-4 py-5 sm:px-7 sm:py-6">
               {links.map((link) => (
                 <a
                   key={link.href}
@@ -115,10 +115,18 @@ export default function Navbar() {
                 </a>
               ))}
               <div className="mt-2 flex flex-col gap-2">
-                <Link to="/login" className="btn btn-ghost w-full justify-center">
+                <Link
+                  to="/login"
+                  onClick={() => setOpen(false)}
+                  className="btn btn-ghost w-full justify-center"
+                >
                   Log in
                 </Link>
-                <Link to="/signup" className="btn btn-primary w-full justify-center">
+                <Link
+                  to="/signup"
+                  onClick={() => setOpen(false)}
+                  className="btn btn-primary w-full justify-center"
+                >
                   Get started
                 </Link>
               </div>

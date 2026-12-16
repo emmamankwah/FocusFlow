@@ -575,13 +575,13 @@ export function ChatSection({
     ) : null
 
     return (
-      <div className="flex min-h-0 flex-1 flex-col gap-3">
-        <div className="grid min-h-0 flex-1 gap-4 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,0.85fr)]">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
+        <div className="grid min-h-0 min-w-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,0.85fr)]">
           <Panel
             id="sec-conversation"
             title={isDocsMode ? 'Ask your documents' : 'Conversation'}
             action={modeSwitcher}
-            className="flex min-h-0 flex-col"
+            className="flex min-h-0 min-w-0 flex-col"
           >
             {isDocsMode && (
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line/80 bg-deck/50 px-3 py-2 text-[0.74rem]">
@@ -754,8 +754,8 @@ export function ChatSection({
             </p>
           </Panel>
 
-          <div className="flex flex-col gap-2 lg:hidden">
-            <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-col gap-2 lg:hidden">
+            <div className="flex min-w-0 items-center justify-between gap-2">
               <div className="ffd-nav-scroll flex min-w-0 flex-1 gap-1.5 overflow-x-auto pb-1">
                 {quickPrompts.map((prompt) => (
                   <button

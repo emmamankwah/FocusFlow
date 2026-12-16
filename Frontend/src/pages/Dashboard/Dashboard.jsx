@@ -157,7 +157,7 @@ function StatStrip({
     <section
       id="sec-overview"
       aria-label="Today at a glance"
-      className="ffd-section ff-stats grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-line/80 bg-line/50 xl:grid-cols-4"
+      className="ffd-section ff-stats grid grid-cols-1 gap-px overflow-hidden rounded-2xl border border-line/80 bg-line/50 min-[360px]:grid-cols-2 xl:grid-cols-4"
     >
       <StatCell
         label="Focus today"
@@ -623,6 +623,294 @@ function PlannerSettingsForm({ settings, onSave }) {
   )
 }
 
+const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+
+function trimClock(value, fallback) {
+  if (typeof value !== 'string' || !value) return fallback
+  return value.slice(0, 5)
+}
+
+function AvailabilityAndEventsManager({
+  availability = [],
+  events = [],
+  onSaveAvailability,
+  onCreateEvent,
+  onDeleteEvent,
+}) {
+  const [daysState, setDaysState] = useState(() =>
+    WEEKDAYS.map((_, weekday) => ({
+      weekday,
+      enabled: weekday < 5,
+      startTime: '09:00',
+      endTime: '17:00',
+    })),
+  )
+  const [savingAvail, setSavingAvail] = useState(false)
+  const [availError, setAvailError] = useState('')
+
+  const [evForm, setEvForm] = useState({
+    title: '',
+    weekday: '0',
+    startTime: '10:00',
+    endTime: '11:30',
+  })
+  const [addingEvent, setAddingEvent] = useState(false)
+  const [evError, setEvError] = useState('')
+
+  useEffect(() => {
+    if (!Array.isArray(availability) || availability.length === 0) return
+    const byDay = new Map()
+    for (const win of availability) {
+      if (!byDay.has(win.weekday)) {
+        byDay.set(win.weekday, win)
+      }
+    }
+    setDaysState(
+      WEEKDAYS.map((_, weekday) => {
+        const match = byDay.get(weekday)
+        return match
+          ? {
+              weekday,
+              enabled: true,
+              startTime: trimClock(match.startTime, '09:00'),
+              endTime: trimClock(match.endTime, '17:00'),
+            }
+          : {
+              weekday,
+              enabled: false,
+              startTime: '09:00',
+              endTime: '17:00',
+            }
+      }),
+    )
+  }, [availability])
+
+  function updateDay(weekday, patch) {
+    setDaysState((prev) =>
+      prev.map((row) => (row.weekday === weekday ? { ...row, ...patch } : row)),
+    )
+    if (availError) setAvailError('')
+  }
+
+  async function saveAvailability(event) {
+    event.preventDefault()
+    const windows = daysState
+      .filter((row) => row.enabled)
+      .map((row) => ({
+        weekday: row.weekday,
+        startTime: row.startTime,
+        endTime: row.endTime,
+      }))
+
+    const invalid = windows.find((win) => win.endTime <= win.startTime)
+    if (invalid) {
+      setAvailError(`${WEEKDAYS[invalid.weekday]} end time must be after start time.`)
+      return
+    }
+
+    setSavingAvail(true)
+    setAvailError('')
+    try {
+      await onSaveAvailability(windows)
+    } catch (err) {
+      setAvailError(err?.message || 'Could not save availability.')
+    } finally {
+      setSavingAvail(false)
+    }
+  }
+
+  async function addFixedEvent(event) {
+    event.preventDefault()
+    const title = evForm.title.trim()
+    if (!title) {
+      setEvError('Give the commitment a title (e.g. CS 240 Lecture).')
+      return
+    }
+    if (evForm.endTime <= evForm.startTime) {
+      setEvError('End time must be after start time.')
+      return
+    }
+    setAddingEvent(true)
+    setEvError('')
+    try {
+      await onCreateEvent({
+        title,
+        recurrence: 'weekly',
+        weekday: Number(evForm.weekday),
+        startTime: evForm.startTime,
+        endTime: evForm.endTime,
+      })
+      setEvForm((prev) => ({ ...prev, title: '' }))
+    } catch (err) {
+      setEvError(err?.message || 'Could not add commitment.')
+    } finally {
+      setAddingEvent(false)
+    }
+  }
+
+  const timeInput =
+    'h-8 rounded-lg border border-line bg-surface px-2 text-[0.76rem] text-ink outline-none focus:border-amber/60'
+
+  return (
+    <div className="mt-6 grid gap-6 border-t border-line/60 pt-5 xl:grid-cols-2">
+      <form onSubmit={saveAvailability} className="space-y-3">
+        <div>
+          <SectionLabel>Weekly availability</SectionLabel>
+          <p className="mt-1 text-[0.76rem] text-dim">
+            Choose the hours FocusFlow can place study blocks each day.
+          </p>
+        </div>
+
+        <div className="space-y-2">
+          {daysState.map((row) => (
+            <div
+              key={row.weekday}
+              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line/60 bg-deck/30 px-3 py-2"
+            >
+              <label className="flex min-w-[68px] cursor-pointer items-center gap-2 text-[0.78rem] font-semibold text-ink">
+                <input
+                  type="checkbox"
+                  checked={row.enabled}
+                  onChange={(e) => updateDay(row.weekday, { enabled: e.target.checked })}
+                  className="h-3.5 w-3.5 accent-amber"
+                />
+                <span>{WEEKDAYS[row.weekday]}</span>
+              </label>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="time"
+                  value={row.startTime}
+                  disabled={!row.enabled}
+                  aria-label={`${WEEKDAYS[row.weekday]} start time`}
+                  onChange={(e) => updateDay(row.weekday, { startTime: e.target.value })}
+                  className={cx(timeInput, !row.enabled && 'opacity-45')}
+                />
+                <span className="text-[0.72rem] text-dim">to</span>
+                <input
+                  type="time"
+                  value={row.endTime}
+                  disabled={!row.enabled}
+                  aria-label={`${WEEKDAYS[row.weekday]} end time`}
+                  onChange={(e) => updateDay(row.weekday, { endTime: e.target.value })}
+                  className={cx(timeInput, !row.enabled && 'opacity-45')}
+                />
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {availError && (
+          <p role="alert" className="text-[0.74rem] font-medium text-coral">
+            {availError}
+          </p>
+        )}
+
+        <button type="submit" disabled={savingAvail} className={BTN}>
+          {savingAvail ? 'Saving…' : 'Save availability'}
+        </button>
+      </form>
+
+      <div className="space-y-3">
+        <div>
+          <SectionLabel>Fixed commitments</SectionLabel>
+          <p className="mt-1 text-[0.76rem] text-dim">
+            Add recurring classes, work shifts, or meetings so the planner schedules around them.
+          </p>
+        </div>
+
+        <form onSubmit={addFixedEvent} className="grid gap-2.5 rounded-xl border border-line/60 bg-deck/30 p-3 sm:grid-cols-2">
+          <input
+            value={evForm.title}
+            onChange={(e) => {
+              setEvForm((prev) => ({ ...prev, title: e.target.value }))
+              if (evError) setEvError('')
+            }}
+            placeholder="e.g. CS 240 Lecture"
+            maxLength={200}
+            aria-label="Commitment title"
+            className="h-8 rounded-lg border border-line bg-surface px-2.5 text-[0.78rem] text-ink outline-none focus:border-amber/60 sm:col-span-2"
+          />
+          <select
+            value={evForm.weekday}
+            onChange={(e) => setEvForm((prev) => ({ ...prev, weekday: e.target.value }))}
+            aria-label="Commitment weekday"
+            className="h-8 rounded-lg border border-line bg-surface px-2 text-[0.76rem] text-ink outline-none focus:border-amber/60"
+          >
+            {WEEKDAYS.map((day, idx) => (
+              <option key={day} value={idx}>
+                Every {day}
+              </option>
+            ))}
+          </select>
+          <div className="flex items-center gap-1.5">
+            <input
+              type="time"
+              value={evForm.startTime}
+              aria-label="Commitment start time"
+              onChange={(e) => setEvForm((prev) => ({ ...prev, startTime: e.target.value }))}
+              className={cx(timeInput, 'min-w-0 flex-1')}
+            />
+            <span className="text-[0.7rem] text-dim">–</span>
+            <input
+              type="time"
+              value={evForm.endTime}
+              aria-label="Commitment end time"
+              onChange={(e) => setEvForm((prev) => ({ ...prev, endTime: e.target.value }))}
+              className={cx(timeInput, 'min-w-0 flex-1')}
+            />
+          </div>
+          {evError && (
+            <p role="alert" className="text-[0.72rem] font-medium text-coral sm:col-span-2">
+              {evError}
+            </p>
+          )}
+          <div className="sm:col-span-2">
+            <button type="submit" disabled={addingEvent} className={BTN}>
+              {addingEvent ? 'Adding…' : 'Add commitment'}
+            </button>
+          </div>
+        </form>
+
+        <div className="space-y-2">
+          {events.length === 0 ? (
+            <p className="text-[0.76rem] text-dim">No fixed commitments added yet.</p>
+          ) : (
+            events.map((ev) => (
+              <div
+                key={ev.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line/60 bg-surface/60 px-3 py-2"
+              >
+                <div className="min-w-0">
+                  <div className="truncate text-[0.8rem] font-semibold text-ink">{ev.title}</div>
+                  <div className="font-mono text-[0.6rem] text-dim">
+                    {ev.recurrence === 'weekly'
+                      ? `Every ${WEEKDAYS[ev.weekday] ?? ''} · ${trimClock(ev.startTime, '')}–${trimClock(ev.endTime, '')}`
+                      : ev.startAt
+                        ? new Date(ev.startAt).toLocaleString('en-GB', {
+                            day: 'numeric',
+                            month: 'short',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })
+                        : 'One-off'}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onDeleteEvent(ev.id)}
+                  className={BTN_QUIET}
+                >
+                  Remove
+                </button>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
 function UserCard({ user }) {
   return (
     <div className="flex items-center gap-2.5 rounded-xl border border-line/80 bg-surface/70 p-2.5 lg:w-full">
@@ -646,7 +934,7 @@ function UserCard({ user }) {
   )
 }
 
-function DashboardNavList({ active, onNav, onNavigate, unread }) {
+function DashboardNavList({ active, onNav, onNavigate, unread, isAdmin = false }) {
   return (
     <nav
       aria-label="Dashboard sections"
@@ -714,6 +1002,16 @@ function DashboardNavList({ active, onNav, onNavigate, unread }) {
                 </button>
               )
             })}
+          {group === 'Account' && isAdmin && (
+            <Link
+              to="/admin"
+              onClick={() => onNavigate?.()}
+              className="group flex min-h-9 w-full items-center gap-2.5 rounded-lg border border-transparent px-2.5 py-2 text-left font-mono text-[0.63rem] tracking-[0.13em] text-amber uppercase transition duration-150 hover:border-amber/30 hover:bg-amber/10"
+            >
+              <ChartIcon className="h-3.5 w-3.5 shrink-0 text-amber" />
+              <span className="min-w-0 flex-1 truncate">Admin analytics</span>
+            </Link>
+          )}
         </div>
       ))}
     </nav>
@@ -813,6 +1111,7 @@ function DashboardRail({ active, onNav, unread, user, open, onToggle, onClose })
               onNav={handleNav}
               onNavigate={onClose}
               unread={unread}
+              isAdmin={user?.role === 'admin'}
             />
 
             <div className="mt-2 border-t border-line/60 px-1 pt-3 pb-1">
@@ -867,6 +1166,8 @@ export default function Dashboard() {
   const {
     blocks: plannerBlocks,
     tasks: plannerTasks,
+    events: plannerEvents,
+    availability: plannerAvailability,
     plan: plannerPlan,
     progress: plannerProgress,
     settings: plannerSettings,
@@ -877,6 +1178,9 @@ export default function Dashboard() {
     completeBlock,
     deleteBlock,
     updateSettings,
+    updateAvailability,
+    createEvent,
+    deleteEvent,
     generate,
   } = planner
 
@@ -1295,6 +1599,22 @@ export default function Dashboard() {
     showToast('Planner settings saved.')
   }
 
+  async function handleSaveAvailability(windows) {
+    await updateAvailability(windows)
+    showToast('Weekly availability saved and schedule updated.')
+  }
+
+  async function handleCreateEvent(payload) {
+    await createEvent(payload)
+    showToast('Fixed commitment added and schedule updated.')
+  }
+
+  function handleDeleteEvent(id) {
+    deleteEvent({ id })
+      .then(() => showToast('Fixed commitment removed.'))
+      .catch((error) => showToast(error.message || 'Could not remove commitment.'))
+  }
+
   const nextCopy = nextTask
     ? `Next up: ${nextTask.t} · ${nextTask.title}.`
     : 'Everything planned is done. Protect the rest of the evening.'
@@ -1303,7 +1623,7 @@ export default function Dashboard() {
     <div
       id="dashboard"
       data-theme={theme}
-      className="ff-product ff-dashboard ff-app relative min-h-screen bg-canvas font-sans text-ink"
+      className="ff-product ff-dashboard ff-app relative min-h-[100dvh] overflow-x-clip bg-canvas font-sans text-ink"
     >
       <div aria-hidden="true" className="pointer-events-none fixed inset-0">
         <div className="absolute -top-40 -left-32 h-[520px] w-[520px] rounded-full bg-amber/[0.06] blur-3xl" />
@@ -1476,6 +1796,13 @@ export default function Dashboard() {
               <ThemeSwitcher theme={theme} onChange={setTheme} className="w-full sm:w-[290px]" />
             </div>
             <PlannerSettingsForm settings={plannerSettings} onSave={handleSaveSettings} />
+            <AvailabilityAndEventsManager
+              availability={plannerAvailability}
+              events={plannerEvents}
+              onSaveAvailability={handleSaveAvailability}
+              onCreateEvent={handleCreateEvent}
+              onDeleteEvent={handleDeleteEvent}
+            />
           </Panel>
 
           <footer className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-line/60 pt-4 font-mono text-[0.58rem] tracking-[0.1em] text-dim uppercase">

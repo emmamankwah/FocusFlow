@@ -16,7 +16,7 @@ import usePageTitle from '@/lib/usePageTitle'
 export default function Landing() {
   usePageTitle('FocusFlow AI - Your semester, already planned')
   return (
-    <div className="ff-product min-h-screen bg-canvas font-grotesk text-ink">
+    <div className="ff-product min-h-[100dvh] overflow-x-clip bg-canvas font-grotesk text-ink">
       <Navbar />
       <main>
         <Hero />

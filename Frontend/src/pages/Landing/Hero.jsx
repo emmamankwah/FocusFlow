@@ -14,8 +14,8 @@ export default function Hero() {
         <div className="absolute -top-48 left-1/2 h-[440px] w-[820px] -translate-x-1/2 rounded-full bg-amber/[0.06] blur-3xl" />
       </div>
 
-      <div className="relative mx-auto max-w-[1180px] px-7">
-        <div className="grid items-center gap-12 lg:grid-cols-[minmax(0,1fr)_minmax(0,0.9fr)] lg:gap-14">
+      <div className="relative mx-auto max-w-[1180px] px-4 sm:px-7">
+        <div className="grid items-center gap-10 lg:grid-cols-[minmax(0,1fr)_minmax(0,0.9fr)] lg:gap-14">
           <div>
             <p className="eyebrow inline-flex items-center gap-2">
               <span className="h-1.5 w-1.5 rounded-full bg-amber" />
@@ -44,7 +44,7 @@ export default function Hero() {
               Free to start &middot; No credit card &middot; Every block stays editable
             </p>
 
-            <dl className="mt-10 grid max-w-lg grid-cols-3 gap-5 border-t border-line pt-6">
+            <dl className="mt-10 grid max-w-lg grid-cols-3 gap-3 border-t border-line pt-6 sm:gap-5">
               {stats.map((stat) => (
                 <div key={stat.label}>
                   <dt className="font-mono text-xl text-ink sm:text-2xl">{stat.value}</dt>

@@ -31,6 +31,10 @@ export function usePlanner() {
     queryKey: [...KEY, 'availability'],
     queryFn: plannerApi.getAvailability,
   })
+  const events = useQuery({
+    queryKey: [...KEY, 'events'],
+    queryFn: plannerApi.listEvents,
+  })
 
   const createTask = useMutation({
     mutationFn: plannerApi.createTask,
@@ -76,6 +80,14 @@ export function usePlanner() {
     mutationFn: plannerApi.updateAvailability,
     onSuccess: invalidate,
   })
+  const createEvent = useMutation({
+    mutationFn: plannerApi.createEvent,
+    onSuccess: invalidate,
+  })
+  const deleteEvent = useMutation({
+    mutationFn: ({ id }) => plannerApi.deleteEvent(id),
+    onSuccess: invalidate,
+  })
 
   const error =
     tasks.error ||
@@ -83,11 +95,13 @@ export function usePlanner() {
     schedule.error ||
     progress.error ||
     settings.error ||
-    availability.error
+    availability.error ||
+    events.error
 
   return {
     tasks: tasks.data?.tasks ?? [],
     blocks: schedule.data?.blocks ?? [],
+    events: events.data?.events ?? [],
     plan: plan.data ?? {
       blocks: [],
       unscheduled: [],
@@ -110,6 +124,8 @@ export function usePlanner() {
     completeBlock: completeBlock.mutateAsync,
     updateSettings: updateSettings.mutateAsync,
     updateAvailability: updateAvailability.mutateAsync,
+    createEvent: createEvent.mutateAsync,
+    deleteEvent: deleteEvent.mutateAsync,
     refetch: invalidate,
   }
 }

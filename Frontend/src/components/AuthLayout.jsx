@@ -95,7 +95,7 @@ export default function AuthLayout({
   }, [title])
 
   return (
-    <main className="auth-shell relative min-h-screen overflow-hidden bg-paper font-sans text-inkwell lg:grid lg:grid-cols-[1.05fr_1fr]">
+    <main className="auth-shell relative min-h-[100dvh] overflow-x-clip bg-paper font-sans text-inkwell lg:grid lg:grid-cols-[1.05fr_1fr]">
       <aside className="on-cobalt relative hidden flex-col justify-between overflow-hidden bg-cobalt p-10 text-white lg:flex xl:p-14">
         <div aria-hidden="true" className="pointer-events-none absolute inset-0">
           <div className="absolute -top-32 -left-24 h-[430px] w-[430px] rounded-full bg-blush/35 blur-[100px]" />
@@ -130,7 +130,7 @@ export default function AuthLayout({
         </div>
       </aside>
 
-      <section className="relative flex min-h-screen flex-col px-5 py-7 sm:px-8 lg:px-10">
+      <section className="relative flex min-h-[100dvh] flex-col px-4 py-6 sm:px-8 sm:py-7 lg:px-10">
         <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
           <div className="absolute -top-24 -right-20 h-[420px] w-[420px] rounded-full bg-blush/25 blur-3xl" />
           <div className="absolute -bottom-40 -left-24 h-[420px] w-[420px] rounded-full bg-periwinkle/35 blur-3xl" />
@@ -151,7 +151,7 @@ export default function AuthLayout({
               <h1
                 ref={headingRef}
                 tabIndex={-1}
-                className="mt-3 font-display text-[2.1rem] leading-[1.05] font-bold tracking-[-0.02em] outline-none"
+                className="mt-3 font-display text-[1.75rem] leading-[1.05] font-bold tracking-[-0.02em] outline-none sm:text-[2.1rem]"
               >
                 {title}
               </h1>

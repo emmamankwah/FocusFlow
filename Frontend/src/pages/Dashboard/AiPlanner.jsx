@@ -59,6 +59,9 @@ function AiPlannerNav({ open, onClose, active, unread, user }) {
     { id: 'work', label: 'Work Inbox', to: '/dashboard#sec-work' },
     { id: 'deadlines', label: 'Deadlines', to: '/dashboard#sec-deadlines' },
     { id: 'notes', label: 'Notifications', to: '/dashboard#sec-notes' },
+    ...(user?.role === 'admin'
+      ? [{ id: 'admin', label: 'Admin Analytics', to: '/admin' }]
+      : []),
   ]
 
   return (
