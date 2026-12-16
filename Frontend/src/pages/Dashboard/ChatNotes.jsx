@@ -195,6 +195,7 @@ const STATUS_BADGE = {
 }
 
 function DocumentsPanel({
+  panelId = 'sec-documents',
   documents = [],
   selectedDocIds = [],
   onToggleSelectDoc,
@@ -207,6 +208,8 @@ function DocumentsPanel({
   isUploading = false,
   deletingId = null,
   error = null,
+  uploadsEnabled = true,
+  maxUploadMb = 10,
   noteFormOpen = false,
   onToggleNoteForm,
   className = '',
@@ -250,7 +253,7 @@ function DocumentsPanel({
 
   return (
     <Panel
-      id="sec-documents"
+      id={panelId}
       title="Documents"
       hint={
         isLoading
@@ -260,29 +263,41 @@ function DocumentsPanel({
             : 'No documents'
       }
       action={
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => onTriggerUpload?.('all')}
-            disabled={isUploading}
-            className={cx(BTN, 'px-2.5 py-1 text-[0.72rem]')}
-          >
-            <UploadIcon className="h-3.5 w-3.5" />
-            {isUploading ? 'Indexing…' : 'Upload'}
-          </button>
-          <button
-            type="button"
-            onClick={() => onToggleNoteForm?.(!noteFormOpen)}
-            aria-expanded={noteFormOpen}
-            className={cx(BTN_QUIET, 'border border-line px-2 py-1 text-[0.7rem]')}
-          >
-            {noteFormOpen ? 'Close' : 'Paste note'}
-          </button>
-        </div>
+        uploadsEnabled ? (
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => onTriggerUpload?.('all')}
+              disabled={isUploading}
+              className={cx(BTN, 'px-2.5 py-1 text-[0.72rem]')}
+            >
+              <UploadIcon className="h-3.5 w-3.5" />
+              {isUploading ? 'Indexing…' : 'Upload'}
+            </button>
+            <button
+              type="button"
+              onClick={() => onToggleNoteForm?.(!noteFormOpen)}
+              aria-expanded={noteFormOpen}
+              className={cx(BTN_QUIET, 'border border-line px-2 py-1 text-[0.7rem]')}
+            >
+              {noteFormOpen ? 'Close' : 'Paste note'}
+            </button>
+          </div>
+        ) : (
+          <span className="rounded-md border border-line bg-deck/60 px-2 py-0.5 font-mono text-[0.54rem] tracking-[0.1em] text-dim uppercase">
+            Uploads paused
+          </span>
+        )
       }
       className={cx('flex min-h-0 flex-1 flex-col', className)}
     >
-      {noteFormOpen && (
+      {!uploadsEnabled && (
+        <p className="mb-3 rounded-xl border border-line/80 bg-deck/45 px-3 py-2 text-[0.72rem] leading-snug text-dim">
+          Document uploads are disabled in this environment. You can still query or manage any existing documents below.
+        </p>
+      )}
+
+      {uploadsEnabled && noteFormOpen && (
         <form
           onSubmit={handleSubmitNote}
           className="mb-3 space-y-2 rounded-xl border border-line/80 bg-deck/45 p-3"
@@ -379,7 +394,9 @@ function DocumentsPanel({
           <div className="rounded-xl border border-dashed border-line/80 bg-deck/25 px-3 py-4 text-center">
             <p className="text-[0.78rem] font-medium text-ink">No documents uploaded yet</p>
             <p className="mt-1 text-[0.72rem] leading-snug text-dim">
-              Upload a PDF, DOCX, TXT, MD, or PNG/JPG image (OCR), or paste study notes to ask grounded questions.
+              {uploadsEnabled
+                ? 'Upload a PDF, DOCX, TXT, MD, or PNG/JPG image (OCR), or paste study notes to ask grounded questions.'
+                : 'Document uploads are temporarily unavailable in this environment.'}
             </p>
           </div>
         )}
@@ -449,7 +466,9 @@ function DocumentsPanel({
       </div>
 
       <p className="mt-2.5 shrink-0 font-mono text-[0.54rem] tracking-[0.1em] text-dim uppercase">
-        PDF · DOCX · TXT · MD · PNG/JPG (OCR) · Max 20 MB
+        {uploadsEnabled
+          ? `PDF · DOCX · TXT · MD · PNG/JPG (OCR) · Max ${maxUploadMb} MB`
+          : 'Document uploads disabled · read-only mode'}
       </p>
     </Panel>
   )
@@ -506,6 +525,7 @@ export function ChatSection({
     const readyDocs = (documentsProps?.documents ?? []).filter((d) => d.status === 'ready')
     const selectedIds = documentsProps?.selectedDocIds ?? []
     const isUploading = Boolean(documentsProps?.isUploading)
+    const uploadsEnabled = documentsProps?.uploadsEnabled ?? true
 
     const modeSwitcher = onChatModeChange ? (
       <div
@@ -568,16 +588,20 @@ export function ChatSection({
                 {readyDocs.length === 0 ? (
                   <>
                     <span className="text-dim">
-                      Upload a document or paste notes to ask grounded questions.
+                      {uploadsEnabled
+                        ? 'Upload a document or paste notes to ask grounded questions.'
+                        : 'Document uploads are disabled in this environment.'}
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => onTriggerUpload?.('all')}
-                      disabled={isUploading}
-                      className="font-mono text-[0.58rem] font-semibold tracking-[0.1em] text-amber uppercase hover:underline"
-                    >
-                      {isUploading ? 'Indexing…' : 'Upload now'}
-                    </button>
+                    {uploadsEnabled && (
+                      <button
+                        type="button"
+                        onClick={() => onTriggerUpload?.('all')}
+                        disabled={isUploading}
+                        className="font-mono text-[0.58rem] font-semibold tracking-[0.1em] text-amber uppercase hover:underline"
+                      >
+                        {isUploading ? 'Indexing…' : 'Upload now'}
+                      </button>
+                    )}
                   </>
                 ) : selectedIds.length > 0 ? (
                   <>
@@ -629,66 +653,68 @@ export function ChatSection({
               aria-label={isDocsMode ? 'Ask your documents' : 'Ask the planner'}
             >
               <div className="flex min-w-0 flex-1 items-center gap-1 rounded-xl border border-line bg-canvas/60 px-1.5 py-1">
-                <div className="relative">
-                  <button
-                    ref={attachButtonRef}
-                    type="button"
-                    onClick={() => setAttachMenuOpen((o) => !o)}
-                    aria-expanded={attachMenuOpen}
-                    aria-haspopup="menu"
-                    aria-label="Upload document, image, or paste note"
-                    disabled={isUploading}
-                    className="grid h-8 w-8 place-items-center rounded-lg text-dim transition hover:bg-deck/60 hover:text-ink disabled:opacity-45"
-                  >
-                    <PlusIcon className="h-4 w-4" />
-                  </button>
-                  {attachMenuOpen && (
-                    <div
-                      ref={attachMenuRef}
-                      role="menu"
-                      aria-label="Document options"
-                      className="absolute bottom-full left-0 z-40 mb-2 w-60 rounded-xl border border-line/80 bg-surface p-1 shadow-[0_24px_60px_-30px_rgba(16,27,59,0.35)]"
+                {uploadsEnabled && (
+                  <div className="relative">
+                    <button
+                      ref={attachButtonRef}
+                      type="button"
+                      onClick={() => setAttachMenuOpen((o) => !o)}
+                      aria-expanded={attachMenuOpen}
+                      aria-haspopup="menu"
+                      aria-label="Upload document, image, or paste note"
+                      disabled={isUploading}
+                      className="grid h-8 w-8 place-items-center rounded-lg text-dim transition hover:bg-deck/60 hover:text-ink disabled:opacity-45"
                     >
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setAttachMenuOpen(false)
-                          onTriggerUpload?.('document')
-                        }}
-                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[0.8rem] text-ink transition hover:bg-deck/60"
+                      <PlusIcon className="h-4 w-4" />
+                    </button>
+                    {attachMenuOpen && (
+                      <div
+                        ref={attachMenuRef}
+                        role="menu"
+                        aria-label="Document options"
+                        className="absolute bottom-full left-0 z-40 mb-2 w-60 rounded-xl border border-line/80 bg-surface p-1 shadow-[0_24px_60px_-30px_rgba(16,27,59,0.35)]"
                       >
-                        <FileIcon className="h-4 w-4 text-amber" />
-                        <span>Upload document (PDF, DOCX, TXT)</span>
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setAttachMenuOpen(false)
-                          onTriggerUpload?.('image')
-                        }}
-                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[0.8rem] text-ink transition hover:bg-deck/60"
-                      >
-                        <ImageIcon className="h-4 w-4 text-amber" />
-                        <span>Upload image (OCR)</span>
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setAttachMenuOpen(false)
-                          setMobileDocsOpen(true)
-                          onOpenNoteForm?.()
-                        }}
-                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[0.8rem] text-ink transition hover:bg-deck/60"
-                      >
-                        <NoteIcon className="h-4 w-4 text-amber" />
-                        <span>Paste text note</span>
-                      </button>
-                    </div>
-                  )}
-                </div>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setAttachMenuOpen(false)
+                            onTriggerUpload?.('document')
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[0.8rem] text-ink transition hover:bg-deck/60"
+                        >
+                          <FileIcon className="h-4 w-4 text-amber" />
+                          <span>Upload document (PDF, DOCX, TXT)</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setAttachMenuOpen(false)
+                            onTriggerUpload?.('image')
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[0.8rem] text-ink transition hover:bg-deck/60"
+                        >
+                          <ImageIcon className="h-4 w-4 text-amber" />
+                          <span>Upload image (OCR)</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setAttachMenuOpen(false)
+                            setMobileDocsOpen(true)
+                            onOpenNoteForm?.()
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[0.8rem] text-ink transition hover:bg-deck/60"
+                        >
+                          <NoteIcon className="h-4 w-4 text-amber" />
+                          <span>Paste text note</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
                 <label htmlFor="ffd-chat-input-full" className="sr-only">
                   {isDocsMode ? 'Ask about your documents' : 'Message the planner'}
                 </label>
@@ -758,6 +784,7 @@ export function ChatSection({
             {mobileDocsOpen && documentsProps && (
               <DocumentsPanel
                 {...documentsProps}
+                panelId="sec-documents-mobile"
                 onTriggerUpload={onTriggerUpload}
                 className="max-h-[42vh]"
               />
@@ -784,6 +811,7 @@ export function ChatSection({
             {documentsProps && (
               <DocumentsPanel
                 {...documentsProps}
+                panelId="sec-documents"
                 onTriggerUpload={onTriggerUpload}
               />
             )}

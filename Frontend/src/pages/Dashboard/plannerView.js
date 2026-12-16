@@ -36,7 +36,7 @@ export function toScheduleTasks(blocks = []) {
             ? 'Rest and recovery'
             : block.reason ||
               (block.source === 'manual' ? 'Added by you' : 'Scheduled by FocusFlow'),
-      type: block.kind === 'focus' ? 'focus' : 'rest',
+      type: block.kind === 'focus' ? 'focus' : block.kind === 'break' ? 'break' : 'rest',
       status: block.status,
       custom: block.source === 'manual',
       sub: block.kind === 'focus' ? block.reason || undefined : undefined,
@@ -80,7 +80,7 @@ export function toChart(progress, today = new Date()) {
   }
   return Array.from({ length: 7 }, (_, index) => ({
     hours: 0,
-    label: fmtWeekday(addDays(today, index - 7)),
+    label: fmtWeekday(addDays(today, index - 6)),
   }))
 }
 
@@ -158,27 +158,43 @@ export function toSuggestions(plan, risks) {
 }
 
 export function toWorkQueue(tasks = [], blocks = []) {
-  const blockByTask = new Map(
-    blocks.filter((block) => block.taskId).map((block) => [block.taskId, block]),
-  )
+  // Choose the earliest planned block per task so "Scheduled" displays the
+  // next real session rather than the last block returned by the API.
+  const blockByTask = new Map()
+  const sortedBlocks = [...blocks]
+    .filter((block) => block.taskId && block.status === 'planned')
+    .sort((a, b) => new Date(a.startAt) - new Date(b.startAt))
+
+  for (const block of sortedBlocks) {
+    if (!blockByTask.has(block.taskId)) {
+      blockByTask.set(block.taskId, block)
+    }
+  }
 
   return tasks
     .filter((task) => task.status !== 'done' && task.status !== 'archived')
     .map((task) => {
       const block = blockByTask.get(task.id)
+      const dueDate = task.dueAt ? new Date(task.dueAt) : null
       return {
         id: task.id,
         title: task.title,
         course: task.course || '',
-        due: task.dueAt ? new Date(task.dueAt).toISOString().slice(0, 10) : '',
+        due: dueDate ? dayKey(dueDate) : '',
+        dueMs: dueDate ? dueDate.getTime() : Number.POSITIVE_INFINITY,
         est: task.estimatedMinutes,
-        notes: '',
-        type: 'focus',
+        remaining: task.remainingMinutes ?? task.estimatedMinutes,
+        priority: task.priority ?? 3,
         status: block ? 'scheduled' : 'inbox',
-        scheduledAt: block ? clock(block.startAt) : '',
+        scheduledAt: block ? `${fmtDate(new Date(block.startAt))} · ${clock(block.startAt)}` : '',
       }
     })
-    .sort((a, b) => (a.status === b.status ? 0 : a.status === 'inbox' ? -1 : 1))
+    .sort((a, b) => {
+      if (a.status !== b.status) return a.status === 'inbox' ? -1 : 1
+      if (a.dueMs !== b.dueMs) return a.dueMs - b.dueMs
+      if (a.priority !== b.priority) return b.priority - a.priority
+      return a.title.localeCompare(b.title)
+    })
 }
 
 export function todayFocusMinutes(blocks = [], today = new Date()) {
@@ -194,4 +210,55 @@ export function todayFocusMinutes(blocks = [], today = new Date()) {
       (total, block) => total + minutesBetween(block.startAt, block.endAt),
       0,
     )
+}
+
+export function deriveWellbeingSignals(blocks = [], plan = null, progress = null, settings = null) {
+  const hasRestBlock = blocks.some(
+    (block) => (block.kind === 'rest' || block.kind === 'break') && block.status !== 'skipped',
+  )
+  const days = progress?.days || []
+  const activeDays = days.filter((day) => day.hours > 0).length
+  const restPlanned = hasRestBlock || (days.length > 0 && activeDays < days.length)
+
+  const lateBlocks = blocks.filter((block) => {
+    if (block.kind !== 'focus' || block.status === 'skipped') return false
+    const startHour = new Date(block.startAt).getHours()
+    const endHour = new Date(block.endAt).getHours()
+    return startHour >= 22 || endHour >= 23 || endHour < 4
+  }).length
+
+  const dailyGoalHours = ((settings?.dailyGoalMinutes ?? 240) / 60)
+  const avgHours = Number(progress?.averageHours ?? 0)
+  const unscheduledCount = plan?.unscheduled?.length ?? 0
+
+  const signals = [
+    {
+      tone: restPlanned ? 'cyan' : 'amber',
+      text: hasRestBlock
+        ? 'Recovery blocks are built into your current schedule'
+        : activeDays === 0
+          ? 'No study load logged in the last 7 days yet'
+          : activeDays < days.length
+            ? `${days.length - activeDays} lighter recovery day${days.length - activeDays === 1 ? '' : 's'} in the past week`
+            : 'Focus logged every day for the past 7 days — schedule a rest block',
+    },
+    {
+      tone: lateBlocks === 0 ? 'cyan' : 'amber',
+      text:
+        lateBlocks === 0
+          ? 'No late-night focus sessions (after 22:00) on your schedule'
+          : `${lateBlocks} late-night focus block${lateBlocks === 1 ? '' : 's'} scheduled after 22:00`,
+    },
+    {
+      tone: unscheduledCount > 0 ? 'coral' : avgHours > dailyGoalHours * 1.25 ? 'amber' : 'cyan',
+      text:
+        unscheduledCount > 0
+          ? `${unscheduledCount} task${unscheduledCount === 1 ? '' : 's'} currently overflow your available hours`
+          : dailyGoalHours > 0
+            ? `Averaging ${avgHours.toFixed(1)} h/day against your ${dailyGoalHours.toFixed(1)} h daily goal`
+            : `Averaging ${avgHours.toFixed(1)} h/day of completed focus`,
+    },
+  ]
+
+  return { restPlanned, signals }
 }

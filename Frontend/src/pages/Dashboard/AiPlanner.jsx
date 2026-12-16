@@ -3,13 +3,13 @@ import { Link } from 'react-router-dom'
 import usePageTitle from '@/lib/usePageTitle'
 import '../Dashboard/dashboard.css'
 import {
-  fmtLongDate,
   loadBoard,
   saveBoard,
   userFirstName,
   userFullName,
   userInitials,
 } from '../Dashboard/data.js'
+import { useAuth } from '@/lib/AuthContext'
 import { usePlanner } from '@/lib/usePlanner'
 import { useRag } from '@/lib/useRag'
 import {
@@ -18,9 +18,8 @@ import {
   RAG_IMAGE_ACCEPT,
   validateRagFile,
 } from '@/lib/ragApi'
-import { blocksForDay, toNotes, toRisks, toScheduleTasks } from '../Dashboard/plannerView.js'
-import { buildPlannerContext, sendPlannerMessage } from '@/lib/ai'
-import { getSessionUser } from '@/lib/authApi'
+import { toNotes, toRisks } from '../Dashboard/plannerView.js'
+import { sendPlannerMessage } from '@/lib/ai'
 import { useTheme } from '@/lib/theme'
 import {
   BrandMark,
@@ -58,8 +57,8 @@ function AiPlannerNav({ open, onClose, active, unread, user }) {
     { id: 'dashboard', label: 'Dashboard', to: '/dashboard' },
     { id: 'focus', label: 'Focus', to: '/dashboard#sec-focus' },
     { id: 'work', label: 'Work Inbox', to: '/dashboard#sec-work' },
-    { id: 'modules', label: 'Modules', to: '/dashboard#sec-modules' },
-    { id: 'chat', label: 'Chat', to: '/ai-planner' },
+    { id: 'deadlines', label: 'Deadlines', to: '/dashboard#sec-deadlines' },
+    { id: 'notes', label: 'Notifications', to: '/dashboard#sec-notes' },
   ]
 
   return (
@@ -112,7 +111,7 @@ function AiPlannerNav({ open, onClose, active, unread, user }) {
                 )}
               >
                 <span>{item.label}</span>
-                {item.id === 'chat' && unread > 0 && (
+                {item.id === 'notes' && unread > 0 && (
                   <span
                     className="rounded-full bg-amber px-1.5 py-0.5 font-mono text-[0.56rem] font-semibold tracking-normal text-white"
                     aria-label={`${unread} unread notifications`}
@@ -152,9 +151,9 @@ export default function AiPlanner() {
   usePageTitle('AI Planner — FocusFlow')
 
   const today = useMemo(() => new Date(), [])
-  const user = useMemo(() => getSessionUser(), [])
+  const { user } = useAuth()
   const [theme, setTheme] = useTheme()
-  const [board] = useState(() => loadBoard(today))
+  const [board, setBoard] = useState(() => loadBoard(user?.id))
   const planner = usePlanner()
   const rag = useRag()
   const active = 'ai-top'
@@ -174,6 +173,10 @@ export default function AiPlanner() {
   const [chatPending, setChatPending] = useState(false)
   const chatLogRef = useRef(null)
 
+  useEffect(() => {
+    setBoard(loadBoard(user?.id))
+  }, [user?.id])
+
   const readyDocuments = useMemo(
     () => rag.documents.filter((doc) => doc.status === 'ready'),
     [rag.documents],
@@ -191,21 +194,6 @@ export default function AiPlanner() {
   const plannerPlan = planner.plan
   const risks = useMemo(() => toRisks(plannerPlan), [plannerPlan])
   const notes = useMemo(() => toNotes(plannerPlan, risks), [plannerPlan, risks])
-  const allTasks = useMemo(
-    () => toScheduleTasks(blocksForDay(planner.blocks, today)),
-    [planner.blocks, today],
-  )
-  const maxRisk = risks.reduce((value, risk) => Math.max(value, risk.p), 0)
-  const score = Math.max(
-    0,
-    Math.min(
-      100,
-      Math.round(
-        maxRisk * 0.55 +
-          Math.min(45, (plannerPlan.unscheduled?.length || 0) * 10),
-      ),
-    ),
-  )
   const unread = notes.filter((note) => !board.read[note.id]).length
 
   const showToast = useCallback((message) => {
@@ -215,8 +203,8 @@ export default function AiPlanner() {
   }, [])
 
   useEffect(() => {
-    saveBoard(board, today)
-  }, [board, today])
+    saveBoard(board, today, user?.id)
+  }, [board, today, user?.id])
 
   useEffect(() => () => clearTimeout(toastTimer.current), [])
 
@@ -237,6 +225,10 @@ export default function AiPlanner() {
 
   const handleTriggerUpload = useCallback(
     (kind = 'all') => {
+      if (!rag.uploadsEnabled) {
+        showToast('Document uploads are currently disabled.')
+        return
+      }
       const input = fileInputRef.current
       if (!input || rag.isUploading) return
       input.accept =
@@ -247,7 +239,7 @@ export default function AiPlanner() {
             : RAG_ALL_ACCEPT
       input.click()
     },
-    [rag.isUploading],
+    [rag.isUploading, rag.uploadsEnabled, showToast],
   )
 
   const handleFileChange = useCallback(
@@ -256,7 +248,12 @@ export default function AiPlanner() {
       event.target.value = ''
       if (!file) return
 
-      const validationError = validateRagFile(file)
+      if (!rag.uploadsEnabled) {
+        showToast('Document uploads are currently disabled.')
+        return
+      }
+
+      const validationError = validateRagFile(file, rag.maxUploadMb)
       if (validationError) {
         showToast(validationError)
         return
@@ -274,12 +271,16 @@ export default function AiPlanner() {
         showToast(err?.message || 'Could not upload document.')
       }
     },
-    [rag.uploadDocument, showToast],
+    [rag.maxUploadMb, rag.uploadDocument, rag.uploadsEnabled, showToast],
   )
 
   const handleOpenNoteForm = useCallback(() => {
+    if (!rag.uploadsEnabled) {
+      showToast('Document uploads are currently disabled.')
+      return
+    }
     setNoteFormOpen(true)
-  }, [])
+  }, [rag.uploadsEnabled, showToast])
 
   const handleCreateTextNote = useCallback(
     async ({ title, content }) => {
@@ -321,7 +322,9 @@ export default function AiPlanner() {
             {
               role: 'ai',
               mode: 'documents',
-              text: 'Upload a document or paste a note first, then ask a question grounded in your files.',
+              text: rag.uploadsEnabled
+                ? 'Upload a document or paste a note first, then ask a question grounded in your files.'
+                : 'No indexed documents are available to search right now.',
             },
           ])
           return
@@ -372,19 +375,11 @@ export default function AiPlanner() {
       setChat(nextMessages)
       setChatPending(true)
 
-      const context = buildPlannerContext({
-        dateLabel: fmtLongDate(today),
-        score,
-        restPlanned: false,
-        pendingTasks: allTasks.filter((task) => task.status !== 'completed'),
-        risks,
-      })
-
       try {
         const plannerHistory = nextMessages.filter(
           (message) => message.mode !== 'documents',
         )
-        const reply = await sendPlannerMessage(plannerHistory, context)
+        const reply = await sendPlannerMessage(plannerHistory)
         setChat((prev) => [...prev, { role: 'ai', mode: 'planner', text: reply }])
       } catch (err) {
         setChat((prev) => [
@@ -404,16 +399,13 @@ export default function AiPlanner() {
     },
     [
       activeSelectedDocIds,
-      allTasks,
       chat,
       chatMode,
       isPending,
       rag.isLoading,
       rag.queryDocuments,
+      rag.uploadsEnabled,
       readyDocuments.length,
-      risks,
-      score,
-      today,
     ],
   )
 
@@ -437,6 +429,8 @@ export default function AiPlanner() {
       isUploading: rag.isUploading,
       deletingId: rag.deletingId,
       error: rag.error,
+      uploadsEnabled: rag.uploadsEnabled,
+      maxUploadMb: rag.maxUploadMb,
       noteFormOpen,
       onToggleNoteForm: setNoteFormOpen,
     }),
@@ -452,7 +446,9 @@ export default function AiPlanner() {
       rag.error,
       rag.isLoading,
       rag.isUploading,
+      rag.maxUploadMb,
       rag.refetch,
+      rag.uploadsEnabled,
     ],
   )
 
@@ -470,7 +466,7 @@ export default function AiPlanner() {
       </div>
 
       <div className="relative mx-auto flex h-full w-full max-w-[1320px] flex-col px-4 py-4 sm:px-6 lg:px-8 lg:py-6">
-        <div className="relative z-50 flex h-10 shrink-0 items-center gap-3">
+        <header className="relative z-50 flex h-10 shrink-0 items-center gap-3">
           <button
             type="button"
             onClick={navOpen ? closeNav : openNav}
@@ -482,16 +478,16 @@ export default function AiPlanner() {
             <MenuIcon open={navOpen} className="h-4 w-4" />
           </button>
 
-          <span className="hidden font-mono text-[0.58rem] tracking-[0.16em] text-dim uppercase sm:block">
+          <span className="font-mono text-[0.58rem] tracking-[0.16em] text-dim uppercase">
             AI Planner
           </span>
 
           <div className="ml-auto flex items-center gap-2">
             <ThemeSwitcher theme={theme} onChange={setTheme} compact />
           </div>
-        </div>
+        </header>
 
-        <div className="flex min-h-0 w-full flex-1 gap-4 lg:gap-6">
+        <div className="mt-2 flex min-h-0 w-full flex-1 gap-4 lg:mt-0 lg:gap-6">
           <AiPlannerNav
             open={navOpen}
             onClose={closeNav}
@@ -533,7 +529,7 @@ export default function AiPlanner() {
         role="status"
         aria-live="polite"
         className={cx(
-          'ffd-toast fixed bottom-5 left-1/2 z-40 w-[92vw] max-w-[420px] -translate-x-1/2 rounded-xl border border-amber/30 bg-surface px-4 py-3 text-center text-[0.8rem] font-medium text-ink shadow-[0_22px_70px_-30px_rgba(16,27,59,0.35)]',
+          'ffd-toast fixed bottom-5 left-1/2 z-50 w-[92vw] max-w-[420px] -translate-x-1/2 rounded-xl border border-amber/30 bg-surface px-4 py-3 text-center text-[0.8rem] font-medium text-ink shadow-[0_22px_70px_-30px_rgba(16,27,59,0.35)]',
           toast ? 'translate-y-0 opacity-100' : 'pointer-events-none translate-y-2 opacity-0',
         )}
       >

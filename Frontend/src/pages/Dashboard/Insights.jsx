@@ -1,4 +1,4 @@
-import { WEEKLY_GOAL_HOURS, riskLevel, riskStyles } from './data.js'
+import { FOCUS_GOAL_HOURS, WEEKLY_GOAL_HOURS, riskLevel, riskStyles } from './data.js'
 import {
   BTN_PRIMARY,
   BTN_QUIET,
@@ -87,53 +87,65 @@ export function DeadlinesSection({ risks }) {
 
   return (
     <Panel id="sec-deadlines" title="Deadlines" hint="Ordered by risk">
-      <ul>
-        {orderedRisks.map((risk, index) => {
-          const tone = riskStyles[risk.level]
-          return (
-            <li
-              key={risk.n}
-              className={cx(
-                'border-t border-line/60 py-3 first:border-t-0 first:pt-0 last:pb-0',
-                index === 0 && 'pt-0',
-              )}
-            >
-              <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1.5">
-                <p className="min-w-0 text-[0.82rem] leading-snug font-semibold text-ink">
-                  {risk.n}
-                </p>
-                <span
-                  className={cx(
-                    'inline-flex shrink-0 rounded-lg border px-1.5 py-0.5 font-mono text-[0.56rem] tracking-[0.08em] uppercase',
-                    tone.pill,
-                  )}
-                >
-                  {risk.label}
-                </span>
-              </div>
-              <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[0.64rem] text-dim">
-                <span>{risk.due}</span>
-                <span aria-hidden="true">·</span>
-                <span>{risk.p}% risk</span>
-              </div>
-              <div className="mt-2 h-1 overflow-hidden rounded-full bg-deck">
-                <div
-                  className={cx('h-full rounded-full', tone.bar)}
-                  style={{ width: `${risk.p}%` }}
-                />
-              </div>
-              <p className="mt-1.5 text-[0.68rem] leading-snug text-dim">{risk.why}</p>
-            </li>
-          )
-        })}
-      </ul>
+      {orderedRisks.length === 0 ? (
+        <p className="rounded-xl border border-dashed border-line bg-deck/40 px-3 py-6 text-center text-sm text-dim">
+          No upcoming deadlines yet. Add a task with a due date in your Work Inbox.
+        </p>
+      ) : (
+        <ul>
+          {orderedRisks.map((risk, index) => {
+            const tone = riskStyles[risk.level]
+            return (
+              <li
+                key={risk.id ?? `${risk.n}-${index}`}
+                className={cx(
+                  'border-t border-line/60 py-3 first:border-t-0 first:pt-0 last:pb-0',
+                  index === 0 && 'pt-0',
+                )}
+              >
+                <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1.5">
+                  <p className="min-w-0 text-[0.82rem] leading-snug font-semibold text-ink">
+                    {risk.n}
+                  </p>
+                  <span
+                    className={cx(
+                      'inline-flex shrink-0 rounded-lg border px-1.5 py-0.5 font-mono text-[0.56rem] tracking-[0.08em] uppercase',
+                      tone.pill,
+                    )}
+                  >
+                    {risk.label}
+                  </span>
+                </div>
+                <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[0.64rem] text-dim">
+                  <span>{risk.due}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{risk.p}% risk</span>
+                </div>
+                <div className="mt-2 h-1 overflow-hidden rounded-full bg-deck">
+                  <div
+                    className={cx('h-full rounded-full', tone.bar)}
+                    style={{ width: `${risk.p}%` }}
+                  />
+                </div>
+                <p className="mt-1.5 text-[0.68rem] leading-snug text-dim">{risk.why}</p>
+              </li>
+            )
+          })}
+        </ul>
+      )}
     </Panel>
   )
 }
 
 const GAUGE_LEN = Math.PI * 100
 
-export function WellbeingSection({ score, restPlanned }) {
+const SIGNAL_DOT = {
+  cyan: 'bg-cyan',
+  amber: 'bg-amber',
+  coral: 'bg-coral',
+}
+
+export function WellbeingSection({ score, restPlanned, signals = [] }) {
   const level = riskLevel(score)
   const color = {
     high: 'var(--color-coral)',
@@ -143,11 +155,23 @@ export function WellbeingSection({ score, restPlanned }) {
   const label = { high: 'High', med: 'Moderate', low: 'Low' }[level]
   const dash = (GAUGE_LEN * score) / 100
 
+  const items =
+    signals.length > 0
+      ? signals
+      : [
+          {
+            tone: restPlanned ? 'cyan' : 'amber',
+            text: restPlanned
+              ? 'Recovery time is built into your current schedule'
+              : 'Consider scheduling a recovery or rest block this week',
+          },
+        ]
+
   return (
     <Panel id="sec-wellbeing" title="Wellbeing" hint="Lower is better">
       <div
         role="img"
-        aria-label={`Burnout score ${score} out of 100, ${label.toLowerCase()}`}
+        aria-label={`Workload pressure score ${score} out of 100, ${label.toLowerCase()}`}
         className="mx-auto w-full max-w-[250px]"
       >
         <div className="relative">
@@ -184,28 +208,18 @@ export function WellbeingSection({ score, restPlanned }) {
       </div>
 
       <ul className="mt-4 space-y-2 border-t border-line/60 pt-4 text-[0.76rem] leading-snug text-dim">
-        <li className="flex gap-2">
-          <span
-            aria-hidden="true"
-            className={cx(
-              'mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full',
-              restPlanned ? 'bg-cyan' : 'bg-amber',
-            )}
-          />
-          <span>
-            {restPlanned
-              ? 'Rest day planned after six study days'
-              : 'No full rest day in the last six days'}
-          </span>
-        </li>
-        <li className="flex gap-2">
-          <span aria-hidden="true" className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-amber" />
-          <span>Two late nights (after 23:00) this week</span>
-        </li>
-        <li className="flex gap-2">
-          <span aria-hidden="true" className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-cyan" />
-          <span>7.5 h average sleep</span>
-        </li>
+        {items.map((item, idx) => (
+          <li key={idx} className="flex gap-2">
+            <span
+              aria-hidden="true"
+              className={cx(
+                'mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full',
+                SIGNAL_DOT[item.tone] || 'bg-amber',
+              )}
+            />
+            <span>{item.text}</span>
+          </li>
+        ))}
       </ul>
     </Panel>
   )
@@ -213,24 +227,39 @@ export function WellbeingSection({ score, restPlanned }) {
 
 const CHART_W = 400
 const CHART_H = 190
-const CHART_L = 26
+const CHART_L = 30
 const CHART_R = 8
-const CHART_T = 16
+const CHART_T = 18
 const CHART_B = 28
-const CHART_MAX = 5
-const GOAL = 4
 const PLOT_W = CHART_W - CHART_L - CHART_R
 const PLOT_H = CHART_H - CHART_T - CHART_B
-const SLOT = PLOT_W / 7
 const BAR_W = 18
 
-function chartY(value) {
-  return CHART_T + PLOT_H * (1 - value / CHART_MAX)
-}
+export function ProgressSection({
+  chart,
+  total,
+  average,
+  dailyGoalHours = FOCUS_GOAL_HOURS,
+  weeklyGoalHours = WEEKLY_GOAL_HOURS,
+}) {
+  const safeDailyGoal = Number.isFinite(dailyGoalHours) && dailyGoalHours > 0 ? dailyGoalHours : FOCUS_GOAL_HOURS
+  const safeWeeklyGoal = Number.isFinite(weeklyGoalHours) && weeklyGoalHours > 0 ? weeklyGoalHours : WEEKLY_GOAL_HOURS
+  const weeklyPct = safeWeeklyGoal > 0 ? (total / safeWeeklyGoal) * 100 : 0
 
-export function ProgressSection({ chart, total, average }) {
-  const weeklyPct = (total / WEEKLY_GOAL_HOURS) * 100
-  const goalY = chartY(GOAL)
+  const peakHours = chart.reduce((max, day) => Math.max(max, Number(day.hours) || 0), 0)
+  const chartMax = Math.max(5, Math.ceil(Math.max(peakHours, safeDailyGoal) + 1))
+  const chartY = (value) => CHART_T + PLOT_H * (1 - Math.min(value, chartMax) / chartMax)
+  const slot = PLOT_W / Math.max(1, chart.length)
+  const gridStep = chartMax <= 6 ? 1 : chartMax <= 12 ? 2 : Math.ceil(chartMax / 5)
+  const gridTicks = []
+  for (let v = 0; v <= chartMax; v += gridStep) {
+    gridTicks.push(v)
+  }
+  const labelTicks = gridTicks.filter((v, idx) => idx % 2 === 0 || v === chartMax)
+  const goalY = chartY(safeDailyGoal)
+  const formattedGoal = Number.isInteger(safeDailyGoal)
+    ? `${safeDailyGoal}H`
+    : `${safeDailyGoal.toFixed(1)}H`
 
   return (
     <Panel id="sec-progress" title="Progress" hint="Past 7 days">
@@ -258,7 +287,7 @@ export function ProgressSection({ chart, total, average }) {
             .map((day) => `${day.label} ${day.hours} hours`)
             .join(', ')}`}
         >
-          {[0, 1, 2, 3, 4, 5].map((value) => (
+          {gridTicks.map((value) => (
             <line
               key={value}
               className="ffd-chart-grid"
@@ -268,7 +297,7 @@ export function ProgressSection({ chart, total, average }) {
               y2={chartY(value)}
             />
           ))}
-          {[0, 2, 4].map((value) => (
+          {labelTicks.map((value) => (
             <text
               key={value}
               className="ffd-chart-label"
@@ -287,15 +316,15 @@ export function ProgressSection({ chart, total, average }) {
             x2={CHART_W - CHART_R}
             y2={goalY}
           />
-          <text className="ffd-chart-goal-label" x={CHART_L + 2} y={goalY - 4}>
-            GOAL 4H
+          <text className="ffd-chart-goal-label" x={CHART_L + 2} y={Math.max(CHART_T - 2, goalY - 4)}>
+            GOAL {formattedGoal}
           </text>
 
           {chart.map((day, index) => {
-            const x = CHART_L + index * SLOT + (SLOT - BAR_W) / 2
+            const x = CHART_L + index * slot + (slot - BAR_W) / 2
             const y = chartY(day.hours)
-            const height = CHART_T + PLOT_H - y
-            const hitGoal = day.hours >= GOAL
+            const height = Math.max(0, CHART_T + PLOT_H - y)
+            const hitGoal = day.hours >= safeDailyGoal
             return (
               <g key={`${day.label}-${index}`}>
                 <rect
@@ -312,7 +341,7 @@ export function ProgressSection({ chart, total, average }) {
                 <text
                   className="ffd-chart-value"
                   x={x + BAR_W / 2}
-                  y={y - 4}
+                  y={Math.max(CHART_T - 2, y - 4)}
                   textAnchor="middle"
                 >
                   {day.hours}
@@ -335,7 +364,7 @@ export function ProgressSection({ chart, total, average }) {
         <div className="flex items-baseline justify-between gap-3">
           <SectionLabel>Weekly focus goal</SectionLabel>
           <span className="font-mono text-[0.68rem] text-dim">
-            {total.toFixed(1)} / {WEEKLY_GOAL_HOURS} h
+            {total.toFixed(1)} / {safeWeeklyGoal.toFixed(1)} h
           </span>
         </div>
         <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-deck">

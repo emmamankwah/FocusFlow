@@ -116,7 +116,7 @@ export default function ForgotPassword() {
 
         <FormError message={apiError} />
 
-        <SubmitButton loading={isSubmitting} loadingText="Sending link...">
+        <SubmitButton loading={isSubmitting} loadingText="Sending code...">
           Send reset code
         </SubmitButton>
       </form>

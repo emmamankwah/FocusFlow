@@ -163,9 +163,6 @@ export default function AuthLayout({
             </div>
 
             {footer && <p className="mt-6 text-[0.86rem] text-inkwell/65">{footer}</p>}
-            <p className="mt-5 text-[0.7rem] text-inkwell/40">
-              Preview build · accounts stay in this browser.
-            </p>
           </div>
         </div>
       </section>

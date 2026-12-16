@@ -320,7 +320,7 @@ export function PlanSection({
                 className={FIELD}
               >
                 <option value="focus">Focus</option>
-                <option value="class">Class</option>
+                <option value="break">Break</option>
                 <option value="rest">Rest</option>
               </select>
             </div>

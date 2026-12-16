@@ -37,7 +37,7 @@ export default function Sidebar() {
           </Link>
           <Link to="/signup" className="btn btn-primary btn-sm w-full justify-center">
             Get started
-+          </Link>
+          </Link>
         </div>
       </nav>
     </aside>

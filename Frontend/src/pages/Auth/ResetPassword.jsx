@@ -34,7 +34,7 @@ export default function ResetPassword() {
   const onSubmit = async (data) => {
     setApiError(null)
     try {
-      await resetPassword({ email: context.email, otp: data.otp, password: data.password })
+      await resetPassword({ email: context.email, otp: data.otp.trim(), password: data.password })
       navigate('/login', { replace: true, state: { reset: true } })
     } catch (err) {
       setApiError(err.message || 'Could not reset your password.')

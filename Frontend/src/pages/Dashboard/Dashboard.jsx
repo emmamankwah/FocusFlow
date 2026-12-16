@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import usePageTitle from '@/lib/usePageTitle'
-import { buildPlannerContext, sendPlannerMessage } from '@/lib/ai'
-import { getSessionUser } from '@/lib/authApi'
+import { sendPlannerMessage } from '@/lib/ai'
+import { useAuth } from '@/lib/AuthContext'
 import { useTheme } from '@/lib/theme'
 import './dashboard.css'
 import {
   FOCUS_GOAL_HOURS,
+  WEEKLY_GOAL_HOURS,
   fmtLongDate,
   greeting,
   loadBoard,
@@ -21,6 +22,7 @@ import {
 import { usePlanner } from '@/lib/usePlanner'
 import {
   blocksForDay,
+  deriveWellbeingSignals,
   doneMap,
   toChart,
   toNotes,
@@ -84,6 +86,14 @@ const navIcons = {
   gear: GearIcon,
 }
 
+const PRIORITY_LABELS = {
+  1: 'Low',
+  2: 'Normal-',
+  3: 'Normal',
+  4: 'High',
+  5: 'Urgent',
+}
+
 function StatCell({ label, value, unit, note, meter, valueClass = '' }) {
   return (
     <div className="bg-surface/80 px-4 py-4 sm:px-5">
@@ -116,7 +126,16 @@ function StatCell({ label, value, unit, note, meter, valueClass = '' }) {
   )
 }
 
-function StatStrip({ focusHours, focusPct, doneCount, totalCount, planPct, productivity, risk }) {
+function StatStrip({
+  focusHours,
+  focusPct,
+  dailyGoalHours,
+  doneCount,
+  totalCount,
+  planPct,
+  productivity,
+  risk,
+}) {
   const status =
     productivity >= 80
       ? 'On track'
@@ -127,7 +146,12 @@ function StatStrip({ focusHours, focusPct, doneCount, totalCount, planPct, produ
           : 'Warming up'
   const remaining = totalCount - doneCount
   const productivityNote =
-    focusHours === 0 ? 'Baseline · no focus logged yet' : `${status} · ${remaining} block${remaining === 1 ? '' : 's'} left`
+    focusHours === 0
+      ? 'Baseline · no focus logged yet'
+      : `${status} · ${remaining} block${remaining === 1 ? '' : 's'} left`
+  const goalLabel = Number.isInteger(dailyGoalHours)
+    ? `${dailyGoalHours} h`
+    : `${dailyGoalHours.toFixed(1)} h`
 
   return (
     <section
@@ -140,7 +164,7 @@ function StatStrip({ focusHours, focusPct, doneCount, totalCount, planPct, produ
         value={focusHours.toFixed(1)}
         unit="h"
         meter={focusPct}
-        note={`${Math.round(focusPct)}% of the ${FOCUS_GOAL_HOURS} h goal`}
+        note={`${Math.round(focusPct)}% of the ${goalLabel} goal`}
       />
       <StatCell
         label="Today’s plan"
@@ -158,8 +182,16 @@ function StatStrip({ focusHours, focusPct, doneCount, totalCount, planPct, produ
       />
       <StatCell
         label="Next deadline"
-        value={risk.off <= 0 ? 'Today' : risk.off}
-        unit={risk.off <= 0 ? '' : risk.off === 1 ? 'day left' : 'days left'}
+        value={risk.hasDeadline ? (risk.off <= 0 ? 'Today' : risk.off) : '—'}
+        unit={
+          !risk.hasDeadline
+            ? ''
+            : risk.off <= 0
+              ? ''
+              : risk.off === 1
+                ? 'day left'
+                : 'days left'
+        }
         note={
           <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
             <span
@@ -171,7 +203,7 @@ function StatStrip({ focusHours, focusPct, doneCount, totalCount, planPct, produ
               {risk.label}
             </span>
             <span className="font-mono text-[0.62rem]">
-              {risk.n} · {risk.p}%
+              {risk.hasDeadline ? `${risk.n} · ${risk.p}%` : 'Add a due date'}
             </span>
           </span>
         }
@@ -181,7 +213,13 @@ function StatStrip({ focusHours, focusPct, doneCount, totalCount, planPct, produ
 }
 
 function WorkInboxSection({ queue, onPost, onSchedule, onRemove }) {
-  const [form, setForm] = useState({ title: '', course: '', due: '', est: '90', notes: '', type: 'focus' })
+  const [form, setForm] = useState({
+    title: '',
+    course: '',
+    due: '',
+    est: '90',
+    priority: '3',
+  })
   const [error, setError] = useState('')
   const [open, setOpen] = useState(false)
   const ref = useRef(null)
@@ -204,7 +242,7 @@ function WorkInboxSection({ queue, onPost, onSchedule, onRemove }) {
       return
     }
     onPost({ ...form, title })
-    setForm({ title: '', course: '', due: '', est: '90', notes: '', type: 'focus' })
+    setForm({ title: '', course: '', due: '', est: '90', priority: '3' })
     setError('')
   }
 
@@ -243,7 +281,8 @@ function WorkInboxSection({ queue, onPost, onSchedule, onRemove }) {
               ref={ref}
               value={form.title}
               onChange={(e) => change('title', e.target.value)}
-              placeholder="e.g. CHEM 230 lab report"
+              maxLength={200}
+              placeholder="e.g. Lab report draft"
               className="h-9 rounded-lg border border-line bg-surface px-3 text-[0.82rem] text-ink outline-none transition focus:border-amber/60 focus:ring-2 focus:ring-amber/20"
             />
           </label>
@@ -252,6 +291,7 @@ function WorkInboxSection({ queue, onPost, onSchedule, onRemove }) {
             <input
               value={form.course}
               onChange={(e) => change('course', e.target.value)}
+              maxLength={120}
               placeholder="e.g. CHEM 230"
               className="h-9 rounded-lg border border-line bg-surface px-3 text-[0.82rem] text-ink outline-none transition focus:border-amber/60 focus:ring-2 focus:ring-amber/20"
             />
@@ -277,29 +317,22 @@ function WorkInboxSection({ queue, onPost, onSchedule, onRemove }) {
               <option value="60">60 min</option>
               <option value="90">90 min</option>
               <option value="120">120 min</option>
+              <option value="180">180 min</option>
             </select>
           </label>
           <label className="grid gap-1.5 text-[0.78rem] text-ink">
-            <span className="font-medium">Type</span>
+            <span className="font-medium">Priority</span>
             <select
-              value={form.type}
-              onChange={(e) => change('type', e.target.value)}
+              value={form.priority}
+              onChange={(e) => change('priority', e.target.value)}
               className="h-9 rounded-lg border border-line bg-surface px-2 text-[0.82rem] text-ink outline-none transition focus:border-amber/60 focus:ring-2 focus:ring-amber/20"
             >
-              <option value="focus">Focus</option>
-              <option value="class">Class</option>
-              <option value="rest">Rest</option>
+              <option value="1">1 · Low</option>
+              <option value="2">2 · Below normal</option>
+              <option value="3">3 · Normal</option>
+              <option value="4">4 · High</option>
+              <option value="5">5 · Urgent</option>
             </select>
-          </label>
-          <label className="grid gap-1.5 text-[0.78rem] text-ink sm:col-span-2">
-            <span className="font-medium">Notes</span>
-            <textarea
-              value={form.notes}
-              onChange={(e) => change('notes', e.target.value)}
-              rows={2}
-              placeholder="Details, resources, requirements..."
-              className="rounded-lg border border-line bg-surface px-3 py-2 text-[0.82rem] text-ink outline-none transition focus:border-amber/60 focus:ring-2 focus:ring-amber/20"
-            />
           </label>
         </div>
         {error && (
@@ -312,7 +345,7 @@ function WorkInboxSection({ queue, onPost, onSchedule, onRemove }) {
             Add to inbox
           </button>
           <span className="font-mono text-[0.56rem] tracking-[0.12em] text-dim uppercase">
-            System will suggest a slot
+            Planner automatically places it in your schedule
           </span>
         </div>
       </form>
@@ -321,43 +354,40 @@ function WorkInboxSection({ queue, onPost, onSchedule, onRemove }) {
         <div className="font-mono text-[0.58rem] tracking-[0.14em] text-dim uppercase">Inbox</div>
         {incoming.length === 0 && (
           <p className="text-[0.8rem] text-dim">
-            Post work and FocusFlow will suggest a slot for it.
+            Post work and FocusFlow will schedule it before the deadline.
           </p>
         )}
-        {incoming.map((item) => {
-          return (
-            <div
-              key={item.id}
-              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line/70 bg-surface/60 px-3 py-2.5"
-            >
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="truncate text-[0.9rem] font-semibold text-ink">{item.title}</div>
-                  {item.course && (
-                    <span className="rounded-lg border border-line px-1.5 py-0.5 font-mono text-[0.54rem] tracking-[0.08em] text-dim uppercase">
-                      {item.course}
-                    </span>
-                  )}
-                </div>
-                <div className="mt-1 flex flex-wrap items-center gap-2 text-[0.72rem] text-dim">
-                  {item.due && <span>Due {item.due}</span>}
-                  <span>
-                    {item.est} min · {item.type}
-                  </span>
-                  {item.notes && <span className="truncate">· {item.notes}</span>}
-                </div>
-              </div>
+        {incoming.map((item) => (
+          <div
+            key={item.id}
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line/70 bg-surface/60 px-3 py-2.5"
+          >
+            <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <button type="button" onClick={() => onSchedule(item.id)} className={cx(BTN, 'ff-btn')}>
-                  Schedule
-                </button>
-                <button type="button" onClick={() => onRemove(item.id)} className={cx(BTN_QUIET, 'ff-btn')}>
-                  Remove
-                </button>
+                <div className="truncate text-[0.9rem] font-semibold text-ink">{item.title}</div>
+                {item.course && (
+                  <span className="rounded-lg border border-line px-1.5 py-0.5 font-mono text-[0.54rem] tracking-[0.08em] text-dim uppercase">
+                    {item.course}
+                  </span>
+                )}
+              </div>
+              <div className="mt-1 flex flex-wrap items-center gap-2 text-[0.72rem] text-dim">
+                {item.due && <span>Due {item.due}</span>}
+                <span>
+                  {item.remaining} min left · {PRIORITY_LABELS[item.priority] || 'Normal'}
+                </span>
               </div>
             </div>
-          )
-        })}
+            <div className="flex flex-wrap items-center gap-2">
+              <button type="button" onClick={() => onSchedule(item.id)} className={cx(BTN, 'ff-btn')}>
+                Schedule
+              </button>
+              <button type="button" onClick={() => onRemove(item.id)} className={cx(BTN_QUIET, 'ff-btn')}>
+                Remove
+              </button>
+            </div>
+          </div>
+        ))}
         {scheduled.length > 0 && (
           <div className="mt-4 font-mono text-[0.58rem] tracking-[0.14em] text-dim uppercase">
             Scheduled
@@ -366,11 +396,16 @@ function WorkInboxSection({ queue, onPost, onSchedule, onRemove }) {
         {scheduled.map((item) => (
           <div
             key={item.id}
-            className="flex items-center justify-between gap-3 rounded-xl border border-line/70 bg-surface/40 px-3 py-2.5"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line/70 bg-surface/40 px-3 py-2.5"
           >
-            <div className="flex items-center gap-2">
-              <CheckIcon className="h-3.5 w-3.5 text-cyan" />
-              <div className="text-[0.86rem] text-ink">{item.title}</div>
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <CheckIcon className="h-3.5 w-3.5 shrink-0 text-cyan" />
+              <div className="truncate text-[0.86rem] text-ink">{item.title}</div>
+              {item.course && (
+                <span className="rounded-lg border border-line px-1.5 py-0.5 font-mono text-[0.52rem] tracking-[0.08em] text-dim uppercase">
+                  {item.course}
+                </span>
+              )}
               <span className="font-mono text-[0.58rem] text-dim">{item.scheduledAt}</span>
             </div>
             <button type="button" onClick={() => onRemove(item.id)} className={cx(BTN_QUIET, 'ff-btn')}>
@@ -380,6 +415,211 @@ function WorkInboxSection({ queue, onPost, onSchedule, onRemove }) {
         ))}
       </div>
     </Panel>
+  )
+}
+
+function PlannerSettingsForm({ settings, onSave }) {
+  const [draft, setDraft] = useState({
+    timezone: 'UTC',
+    dailyGoalHours: String(FOCUS_GOAL_HOURS),
+    weeklyGoalHours: String(WEEKLY_GOAL_HOURS),
+    maxBlockMinutes: '90',
+    minBlockMinutes: '25',
+    breakMinutes: '10',
+    horizonDays: '14',
+  })
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    if (!settings) return
+    setDraft({
+      timezone: settings.timezone || 'UTC',
+      dailyGoalHours: String(Math.round((settings.dailyGoalMinutes / 60) * 10) / 10),
+      weeklyGoalHours: String(Math.round((settings.weeklyGoalMinutes / 60) * 10) / 10),
+      maxBlockMinutes: String(settings.maxBlockMinutes ?? 90),
+      minBlockMinutes: String(settings.minBlockMinutes ?? 25),
+      breakMinutes: String(settings.breakMinutes ?? 10),
+      horizonDays: String(settings.horizonDays ?? 14),
+    })
+  }, [settings])
+
+  function updateField(key, value) {
+    setDraft((prev) => ({ ...prev, [key]: value }))
+    if (error) setError('')
+  }
+
+  function detectBrowserTimezone() {
+    try {
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone
+      if (tz) updateField('timezone', tz)
+    } catch {
+      // Ignore if Intl API is unavailable.
+    }
+  }
+
+  async function handleSubmit(event) {
+    event.preventDefault()
+    const minBlock = Number(draft.minBlockMinutes)
+    const maxBlock = Number(draft.maxBlockMinutes)
+    const breakMins = Number(draft.breakMinutes)
+    const horizon = Number(draft.horizonDays)
+    const dailyGoalMinutes = Math.round(Number(draft.dailyGoalHours) * 60)
+    const weeklyGoalMinutes = Math.round(Number(draft.weeklyGoalHours) * 60)
+
+    if (!draft.timezone.trim()) {
+      setError('Enter an IANA timezone (e.g. UTC or America/New_York).')
+      return
+    }
+    if (Number.isNaN(minBlock) || Number.isNaN(maxBlock) || maxBlock < minBlock) {
+      setError('Max block length must be greater than or equal to min block length.')
+      return
+    }
+    if (Number.isNaN(dailyGoalMinutes) || dailyGoalMinutes < 0 || dailyGoalMinutes > 1440) {
+      setError('Daily goal must be between 0 and 24 hours.')
+      return
+    }
+    if (Number.isNaN(weeklyGoalMinutes) || weeklyGoalMinutes < 0 || weeklyGoalMinutes > 10080) {
+      setError('Weekly goal must be between 0 and 168 hours.')
+      return
+    }
+
+    setSaving(true)
+    setError('')
+    try {
+      await onSave({
+        timezone: draft.timezone.trim(),
+        horizonDays: Math.max(1, Math.min(60, Math.round(horizon || 14))),
+        maxBlockMinutes: Math.max(15, Math.min(240, Math.round(maxBlock))),
+        minBlockMinutes: Math.max(5, Math.min(120, Math.round(minBlock))),
+        breakMinutes: Math.max(0, Math.min(60, Math.round(Number.isNaN(breakMins) ? 10 : breakMins))),
+        dailyGoalMinutes,
+        weeklyGoalMinutes,
+      })
+    } catch (err) {
+      setError(err?.message || 'Could not save planner settings.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const inputClass =
+    'h-9 w-full rounded-lg border border-line bg-surface px-2.5 text-[0.8rem] text-ink outline-none transition focus:border-amber/60 focus:ring-2 focus:ring-amber/20'
+
+  return (
+    <form onSubmit={handleSubmit} className="mt-5 border-t border-line/60 pt-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <SectionLabel>Planner preferences</SectionLabel>
+          <p className="mt-1 text-[0.78rem] text-dim">
+            Control focus goals, block sizing, break padding, and your scheduling timezone.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={detectBrowserTimezone}
+          className={cx(BTN_QUIET, 'border border-line')}
+        >
+          Use browser timezone
+        </button>
+      </div>
+
+      <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <label className="grid gap-1 text-[0.74rem] text-ink sm:col-span-2">
+          <span className="font-medium">Timezone (IANA)</span>
+          <input
+            value={draft.timezone}
+            onChange={(e) => updateField('timezone', e.target.value)}
+            placeholder="UTC"
+            maxLength={64}
+            className={inputClass}
+          />
+        </label>
+        <label className="grid gap-1 text-[0.74rem] text-ink">
+          <span className="font-medium">Daily goal (hours)</span>
+          <input
+            type="number"
+            min="0"
+            max="24"
+            step="0.5"
+            value={draft.dailyGoalHours}
+            onChange={(e) => updateField('dailyGoalHours', e.target.value)}
+            className={inputClass}
+          />
+        </label>
+        <label className="grid gap-1 text-[0.74rem] text-ink">
+          <span className="font-medium">Weekly goal (hours)</span>
+          <input
+            type="number"
+            min="0"
+            max="168"
+            step="0.5"
+            value={draft.weeklyGoalHours}
+            onChange={(e) => updateField('weeklyGoalHours', e.target.value)}
+            className={inputClass}
+          />
+        </label>
+        <label className="grid gap-1 text-[0.74rem] text-ink">
+          <span className="font-medium">Min block (min)</span>
+          <input
+            type="number"
+            min="5"
+            max="120"
+            step="5"
+            value={draft.minBlockMinutes}
+            onChange={(e) => updateField('minBlockMinutes', e.target.value)}
+            className={inputClass}
+          />
+        </label>
+        <label className="grid gap-1 text-[0.74rem] text-ink">
+          <span className="font-medium">Max block (min)</span>
+          <input
+            type="number"
+            min="15"
+            max="240"
+            step="5"
+            value={draft.maxBlockMinutes}
+            onChange={(e) => updateField('maxBlockMinutes', e.target.value)}
+            className={inputClass}
+          />
+        </label>
+        <label className="grid gap-1 text-[0.74rem] text-ink">
+          <span className="font-medium">Break between blocks (min)</span>
+          <input
+            type="number"
+            min="0"
+            max="60"
+            step="5"
+            value={draft.breakMinutes}
+            onChange={(e) => updateField('breakMinutes', e.target.value)}
+            className={inputClass}
+          />
+        </label>
+        <label className="grid gap-1 text-[0.74rem] text-ink">
+          <span className="font-medium">Planning horizon (days)</span>
+          <input
+            type="number"
+            min="1"
+            max="60"
+            value={draft.horizonDays}
+            onChange={(e) => updateField('horizonDays', e.target.value)}
+            className={inputClass}
+          />
+        </label>
+      </div>
+
+      {error && (
+        <p role="alert" className="mt-2.5 text-[0.74rem] font-medium text-coral">
+          {error}
+        </p>
+      )}
+
+      <div className="mt-3.5 flex items-center gap-3">
+        <button type="submit" disabled={saving} className={BTN_PRIMARY}>
+          {saving ? 'Saving…' : 'Save planner settings'}
+        </button>
+      </div>
+    </form>
   )
 }
 
@@ -522,16 +762,16 @@ function DashboardRail({ active, onNav, unread, user, open, onToggle, onClose })
           type="button"
           aria-label="Close navigation menu"
           onClick={onClose}
-          className="fixed inset-0 z-20 h-full w-full cursor-default bg-inkwell/35 backdrop-blur-sm lg:hidden"
+          className="fixed inset-0 z-30 h-full w-full cursor-default bg-inkwell/35 backdrop-blur-sm lg:hidden"
         />
       )}
 
       <aside
         id="ff-dashboard-rail"
         className={cx(
-          'ff-rail relative',
+          'ff-rail relative z-40',
           open
-            ? 'z-30 lg:sticky lg:top-8 lg:z-auto'
+            ? 'lg:sticky lg:top-8 lg:z-auto'
             : 'lg:absolute lg:top-8 lg:left-8 lg:z-30',
         )}
       >
@@ -564,7 +804,7 @@ function DashboardRail({ active, onNav, unread, user, open, onToggle, onClose })
             id="ff-dashboard-menu"
             ref={menuRef}
             className={cx(
-              'ffd-menu absolute top-full left-0 z-30 mt-2 max-h-[calc(100dvh-6rem)] w-[min(280px,calc(100vw-2rem))] overflow-y-auto rounded-2xl border border-line/80 bg-surface p-2 shadow-[0_24px_60px_-30px_rgba(16,27,59,0.35)] lg:static lg:z-auto lg:mt-0 lg:max-h-none lg:w-full lg:overflow-visible lg:rounded-none lg:border-0 lg:bg-transparent lg:p-0 lg:shadow-none',
+              'ffd-menu absolute top-full left-0 z-40 mt-2 max-h-[calc(100dvh-6rem)] w-[min(280px,calc(100vw-2rem))] overflow-y-auto rounded-2xl border border-line/80 bg-surface p-2 shadow-[0_24px_60px_-30px_rgba(16,27,59,0.35)] lg:static lg:z-auto lg:mt-0 lg:max-h-none lg:w-full lg:overflow-visible lg:rounded-none lg:border-0 lg:bg-transparent lg:p-0 lg:shadow-none',
               open ? 'block' : 'hidden',
             )}
           >
@@ -590,12 +830,13 @@ export default function Dashboard() {
   usePageTitle('Dashboard — FocusFlow')
 
   const today = useMemo(() => new Date(), [])
-  const user = useMemo(() => getSessionUser(), [])
+  const { user } = useAuth()
   const [theme, setTheme] = useTheme()
-  const [board, setBoard] = useState(() => loadBoard(today))
+  const [board, setBoard] = useState(() => loadBoard(user?.id))
   const planner = usePlanner()
   const [active, setActive] = useState('sec-focus')
   const [navOpen, setNavOpen] = useState(false)
+  const [replanning, setReplanning] = useState(false)
   const [toast, setToast] = useState('')
   const toastTimer = useRef(null)
   const navLockRef = useRef(0)
@@ -611,7 +852,7 @@ export default function Dashboard() {
   const [durationMin, setDurationMin] = useState(45)
   const [remainSec, setRemainSec] = useState(45 * 60)
   const [running, setRunning] = useState(false)
-  const remainRef = useRef(remainSec)
+  const endAtMsRef = useRef(null)
   const sessionTaskRef = useRef(null)
 
   const [chat, setChat] = useState(() => initialChat(userFirstName(user)))
@@ -619,16 +860,23 @@ export default function Dashboard() {
   const [chatPending, setChatPending] = useState(false)
   const chatLogRef = useRef(null)
 
+  useEffect(() => {
+    setBoard(loadBoard(user?.id))
+  }, [user?.id])
+
   const {
     blocks: plannerBlocks,
     tasks: plannerTasks,
     plan: plannerPlan,
     progress: plannerProgress,
+    settings: plannerSettings,
     error: plannerError,
     createTask,
     deleteTask,
+    createBlock,
     completeBlock,
     deleteBlock,
+    updateSettings,
     generate,
   } = planner
 
@@ -655,6 +903,15 @@ export default function Dashboard() {
     () => toWorkQueue(plannerTasks, plannerBlocks),
     [plannerTasks, plannerBlocks],
   )
+  const wellbeing = useMemo(
+    () => deriveWellbeingSignals(plannerBlocks, plannerPlan, plannerProgress, plannerSettings),
+    [plannerBlocks, plannerPlan, plannerProgress, plannerSettings],
+  )
+
+  const dailyGoalMinutes = plannerSettings?.dailyGoalMinutes ?? FOCUS_GOAL_HOURS * 60
+  const weeklyGoalMinutes = plannerSettings?.weeklyGoalMinutes ?? WEEKLY_GOAL_HOURS * 60
+  const dailyGoalHours = dailyGoalMinutes > 0 ? dailyGoalMinutes / 60 : FOCUS_GOAL_HOURS
+  const weeklyGoalHours = weeklyGoalMinutes > 0 ? weeklyGoalMinutes / 60 : WEEKLY_GOAL_HOURS
 
   const nextTask = allTasks.find((task) => task.status !== 'completed') ?? null
   const heroTask =
@@ -664,7 +921,7 @@ export default function Dashboard() {
   const doneCount = allTasks.filter((task) => task.status === 'completed').length
   const focusMinutes = todayFocusMinutes(plannerBlocks, today)
   const focusHours = focusMinutes / 60
-  const focusPct = Math.min(100, (focusMinutes / (FOCUS_GOAL_HOURS * 60)) * 100)
+  const focusPct = dailyGoalMinutes > 0 ? Math.min(100, (focusMinutes / dailyGoalMinutes) * 100) : 0
   const planPct = allTasks.length ? (doneCount / allTasks.length) * 100 : 0
   const maxRisk = risks.reduce((value, risk) => Math.max(value, risk.p), 0)
   const score = Math.max(
@@ -684,13 +941,16 @@ export default function Dashboard() {
   const unread = notes.filter((note) => !board.read[note.id]).length
   const chartTotal = chart.reduce((sum, day) => sum + day.hours, 0)
   const chartAverage = chartTotal / (chart.length || 1)
-  const topRisk = risks[0] ?? {
-    off: 0,
-    level: 'low',
-    label: 'No deadline',
-    n: '—',
-    p: 0,
-  }
+  const topRisk = risks[0]
+    ? { ...risks[0], hasDeadline: Boolean(risks[0].dueAt) }
+    : {
+        off: 0,
+        level: 'low',
+        label: 'No deadline',
+        n: '—',
+        p: 0,
+        hasDeadline: false,
+      }
 
   const showToast = useCallback((message) => {
     setToast(message)
@@ -699,14 +959,10 @@ export default function Dashboard() {
   }, [])
 
   useEffect(() => {
-    saveBoard(board, today)
-  }, [board, today])
+    saveBoard(board, today, user?.id)
+  }, [board, today, user?.id])
 
   useEffect(() => () => clearTimeout(toastTimer.current), [])
-
-  useEffect(() => {
-    remainRef.current = remainSec
-  }, [remainSec])
 
   useEffect(() => {
     if (!addOpen) return undefined
@@ -775,50 +1031,63 @@ export default function Dashboard() {
     }
     setRunning(false)
     setRemainSec(0)
-    remainRef.current = 0
+    endAtMsRef.current = null
     sessionTaskRef.current = null
   }, [allTasks, completeBlock, durationMin, heroTask, showToast])
 
+  // Keep latest completeSession in a ref so React Query refetches never tear
+  // down and restart the running focus timer interval.
+  const completeSessionRef = useRef(completeSession)
+  useEffect(() => {
+    completeSessionRef.current = completeSession
+  }, [completeSession])
+
   useEffect(() => {
     if (!running) return undefined
-    const id = setInterval(() => {
-      const next = Math.max(0, remainRef.current - 1)
-      remainRef.current = next
+    const tick = () => {
+      if (endAtMsRef.current == null) return
+      const next = Math.max(0, Math.ceil((endAtMsRef.current - Date.now()) / 1000))
       setRemainSec(next)
       if (next === 0) {
-        clearInterval(id)
-        completeSession()
+        endAtMsRef.current = null
+        completeSessionRef.current()
       }
-    }, 1000)
+    }
+    tick()
+    const id = setInterval(tick, 500)
     return () => clearInterval(id)
-  }, [running, completeSession])
+  }, [running])
 
   function handleStartPause() {
     if (running) {
+      if (endAtMsRef.current != null) {
+        const remaining = Math.max(0, Math.ceil((endAtMsRef.current - Date.now()) / 1000))
+        setRemainSec(remaining)
+      }
+      endAtMsRef.current = null
       setRunning(false)
       return
     }
     const startingFresh = remainSec === 0 || remainSec === durationMin * 60
-    if (remainSec === 0) {
-      setRemainSec(durationMin * 60)
-      remainRef.current = durationMin * 60
-    }
+    const nextRemain = remainSec === 0 ? durationMin * 60 : remainSec
+    setRemainSec(nextRemain)
+    endAtMsRef.current = Date.now() + nextRemain * 1000
     if (startingFresh) sessionTaskRef.current = heroTask?.id ?? null
     setRunning(true)
   }
 
   function resetTimer() {
     setRunning(false)
+    endAtMsRef.current = null
     setRemainSec(durationMin * 60)
-    remainRef.current = durationMin * 60
     sessionTaskRef.current = null
   }
 
   function chooseDuration(minutes) {
     setRunning(false)
+    endAtMsRef.current = null
     setDurationMin(minutes)
     setRemainSec(minutes * 60)
-    remainRef.current = minutes * 60
     sessionTaskRef.current = null
   }
 
@@ -844,8 +1113,8 @@ export default function Dashboard() {
         ? deleteTask({ id: task.taskId })
         : Promise.resolve()
     action
-      .then(() => showToast('Task removed from your plan.'))
-      .catch((error) => showToast(error.message || 'Could not remove the task.'))
+      .then(() => showToast('Block removed from your plan.'))
+      .catch((error) => showToast(error.message || 'Could not remove the block.'))
   }
 
   function handleAdd(event) {
@@ -857,18 +1126,31 @@ export default function Dashboard() {
       return
     }
 
-    createTask({
+    const [hh, mm] = (form.time || '16:00').split(':').map(Number)
+    if (Number.isNaN(hh) || Number.isNaN(mm)) {
+      setFormError('Choose a valid start time.')
+      return
+    }
+
+    const durationMinutes = Number(form.duration) || 45
+    const startDate = new Date(today)
+    startDate.setHours(hh, mm, 0, 0)
+    const endDate = new Date(startDate.getTime() + durationMinutes * 60000)
+    const kind = ['focus', 'break', 'rest'].includes(form.type) ? form.type : 'focus'
+
+    createBlock({
       title,
-      estimatedMinutes: Number(form.duration) || 45,
-      priority: 3,
+      startAt: startDate.toISOString(),
+      endAt: endDate.toISOString(),
+      kind,
     })
       .then(() => {
         setForm((prev) => ({ ...prev, title: '' }))
         setFormError('')
-        showToast('Task added. FocusFlow scheduled it.')
+        showToast('Block added to today’s plan.')
         titleRef.current?.focus()
       })
-      .catch((error) => setFormError(error.message))
+      .catch((error) => setFormError(error.message || 'Could not add the block.'))
   }
 
   function handleFormChange(field, value) {
@@ -920,31 +1202,25 @@ export default function Dashboard() {
       setChat(nextMessages)
       setChatPending(true)
 
-      const context = buildPlannerContext({
-        dateLabel: fmtLongDate(today),
-        score,
-        restPlanned: false,
-        pendingTasks: allTasks.filter((task) => task.status !== 'completed'),
-        risks,
-      })
-
       try {
-        const reply = await sendPlannerMessage(nextMessages, context)
+        const reply = await sendPlannerMessage(nextMessages)
         setChat((prev) => [...prev, { role: 'ai', text: reply }])
-      } catch {
+      } catch (err) {
         setChat((prev) => [
           ...prev,
           {
             role: 'ai',
             error: true,
-            text: 'I could not reach the AI service. Check that the backend is running, then try again.',
+            text:
+              err?.message ||
+              'I could not reach the AI service. Check that the backend is running, then try again.',
           },
         ])
       } finally {
         setChatPending(false)
       }
     },
-    [allTasks, chat, chatPending, risks, score, today],
+    [chat, chatPending],
   )
 
   function handleSend(event) {
@@ -954,12 +1230,25 @@ export default function Dashboard() {
     setChatInput('')
   }
 
-  function replan() {
-    showToast('Week re-planned. Review the suggestions.')
-    navLockRef.current = Date.now() + 1200
-    setActive('sec-ai')
-    scrollToSection('sec-ai')
-    ask('Re-plan my week')
+  async function replan() {
+    if (replanning) return
+    setReplanning(true)
+    try {
+      const result = await generate()
+      const unscheduledCount = result?.unscheduled?.length ?? 0
+      showToast(
+        unscheduledCount > 0
+          ? `Week re-planned. ${unscheduledCount} task${unscheduledCount === 1 ? '' : 's'} still need room.`
+          : 'Week re-planned around your latest tasks and availability.',
+      )
+      navLockRef.current = Date.now() + 1200
+      setActive('sec-ai')
+      scrollToSection('sec-ai')
+    } catch (error) {
+      showToast(error?.message || 'Could not re-plan right now.')
+    } finally {
+      setReplanning(false)
+    }
   }
 
   function handleNav(id) {
@@ -970,19 +1259,18 @@ export default function Dashboard() {
 
   function handlePostWork(data) {
     const course = (data.course || '').trim()
-    const title = course ? `${course}: ${data.title}` : data.title
     const dueAt = data.due
       ? new Date(`${data.due}T23:59:00`).toISOString()
       : null
 
     createTask({
-      title,
+      title: data.title.trim(),
       course: course || null,
       dueAt,
       estimatedMinutes: Number(data.est) || 90,
-      priority: 3,
+      priority: Number(data.priority) || 3,
     })
-      .then(() => showToast('Work posted. FocusFlow suggested a slot.'))
+      .then(() => showToast('Work posted and scheduled into your week.'))
       .catch((error) =>
         showToast(error.message || 'Could not post the work.'),
       )
@@ -1000,6 +1288,11 @@ export default function Dashboard() {
       .catch((error) =>
         showToast(error.message || 'Could not remove the task.'),
       )
+  }
+
+  async function handleSaveSettings(payload) {
+    await updateSettings(payload)
+    showToast('Planner settings saved.')
   }
 
   const nextCopy = nextTask
@@ -1052,9 +1345,14 @@ export default function Dashboard() {
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2 pb-1">
-              <button type="button" onClick={replan} className={cx(BTN, 'ff-btn')}>
+              <button
+                type="button"
+                onClick={replan}
+                disabled={replanning}
+                className={cx(BTN, 'ff-btn')}
+              >
                 <SparkIcon className="h-3.5 w-3.5" />
-                Re-plan my week
+                {replanning ? 'Re-planning…' : 'Re-plan my week'}
               </button>
               <button
                 type="button"
@@ -1063,7 +1361,7 @@ export default function Dashboard() {
                 aria-expanded={addOpen}
                 aria-controls="ff-addform"
               >
-                {addOpen ? 'Close' : 'Add task'}
+                {addOpen ? 'Close' : 'Add block'}
               </button>
             </div>
           </div>
@@ -1081,6 +1379,7 @@ export default function Dashboard() {
             <StatStrip
               focusHours={focusHours}
               focusPct={focusPct}
+              dailyGoalHours={dailyGoalHours}
               doneCount={doneCount}
               totalCount={allTasks.length}
               planPct={planPct}
@@ -1133,8 +1432,18 @@ export default function Dashboard() {
           </div>
 
           <div className="ff-grid mt-5 grid gap-5 xl:grid-cols-2">
-            <WellbeingSection score={score} restPlanned={false} />
-            <ProgressSection chart={chart} total={chartTotal} average={chartAverage} />
+            <WellbeingSection
+              score={score}
+              restPlanned={wellbeing.restPlanned}
+              signals={wellbeing.signals}
+            />
+            <ProgressSection
+              chart={chart}
+              total={chartTotal}
+              average={chartAverage}
+              dailyGoalHours={dailyGoalHours}
+              weeklyGoalHours={weeklyGoalHours}
+            />
           </div>
 
           <div className="ff-grid mt-5 grid gap-5 xl:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)]">
@@ -1156,21 +1465,22 @@ export default function Dashboard() {
             />
           </div>
 
-          <Panel id="sec-settings" title="Settings" hint="Appearance" className="ff-grid">
+          <Panel id="sec-settings" title="Settings" hint="Appearance & planner" className="ff-grid">
             <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
               <div className="min-w-0">
                 <SectionLabel>Dashboard theme</SectionLabel>
                 <p className="mt-1.5 max-w-md text-[0.8rem] leading-relaxed text-dim">
-                  Choose the palette used across your dashboard. Your choice is saved on this device.
+                  Choose the palette used across your dashboard. Your theme preference is saved on this device.
                 </p>
               </div>
               <ThemeSwitcher theme={theme} onChange={setTheme} className="w-full sm:w-[290px]" />
             </div>
+            <PlannerSettingsForm settings={plannerSettings} onSave={handleSaveSettings} />
           </Panel>
 
           <footer className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-line/60 pt-4 font-mono text-[0.58rem] tracking-[0.1em] text-dim uppercase">
-            <span>FocusFlow · Preview build</span>
-            <span>Changes are saved on this device</span>
+            <span>FocusFlow</span>
+            <span>Plans synced to your account</span>
           </footer>
         </main>
       </div>
@@ -1179,7 +1489,7 @@ export default function Dashboard() {
         role="status"
         aria-live="polite"
         className={cx(
-          'ffd-toast fixed bottom-5 left-1/2 z-40 w-[92vw] max-w-[420px] -translate-x-1/2 rounded-xl border border-amber/30 bg-surface px-4 py-3 text-center text-[0.8rem] font-medium text-ink shadow-[0_22px_70px_-30px_rgba(16,27,59,0.35)]',
+          'ffd-toast fixed bottom-5 left-1/2 z-50 w-[92vw] max-w-[420px] -translate-x-1/2 rounded-xl border border-amber/30 bg-surface px-4 py-3 text-center text-[0.8rem] font-medium text-ink shadow-[0_22px_70px_-30px_rgba(16,27,59,0.35)]',
           toast ? 'translate-y-0 opacity-100' : 'pointer-events-none translate-y-2 opacity-0',
         )}
       >

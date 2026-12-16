@@ -1,5 +1,5 @@
 import { useNavigate } from 'react-router-dom'
-import { logout } from '@/lib/authApi'
+import { useAuth } from '@/lib/AuthContext'
 import { THEMES } from '@/lib/theme'
 
 export function cx(...parts) {
@@ -17,6 +17,7 @@ export const BTN_QUIET =
 
 export function LogoutButton({ className = '', onNavigate }) {
   const navigate = useNavigate()
+  const { logout } = useAuth()
 
   return (
     <button

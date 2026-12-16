@@ -1,6 +1,6 @@
 import { apiDelete, apiGet, apiPost } from '@/lib/api'
 
-export const RAG_MAX_UPLOAD_MB = 20
+export const RAG_MAX_UPLOAD_MB = 10
 export const RAG_DOCUMENT_EXTENSIONS = ['.pdf', '.docx', '.txt', '.md']
 export const RAG_IMAGE_EXTENSIONS = ['.png', '.jpg', '.jpeg']
 export const RAG_ALL_EXTENSIONS = [
@@ -13,28 +13,53 @@ export const RAG_DOCUMENT_ACCEPT =
 export const RAG_IMAGE_ACCEPT = '.png,.jpg,.jpeg,image/png,image/jpeg'
 export const RAG_ALL_ACCEPT = `${RAG_DOCUMENT_ACCEPT},${RAG_IMAGE_ACCEPT}`
 
-export function validateRagFile(file) {
-  if (!file) return 'Choose a file to upload.'
+const ALLOWED_MIMES_BY_EXT = {
+  '.pdf': new Set(['application/pdf', 'application/octet-stream']),
+  '.docx': new Set([
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'application/zip',
+    'application/octet-stream',
+  ]),
+  '.txt': new Set(['text/plain', 'application/octet-stream']),
+  '.md': new Set(['text/markdown', 'text/x-markdown', 'text/plain', 'application/octet-stream']),
+  '.png': new Set(['image/png']),
+  '.jpg': new Set(['image/jpeg', 'image/jpg']),
+  '.jpeg': new Set(['image/jpeg', 'image/jpg']),
+}
 
-  const maxBytes = RAG_MAX_UPLOAD_MB * 1024 * 1024
+export function isUploadsEnabledByEnv() {
+  const raw = String(import.meta.env.VITE_ENABLE_UPLOADS ?? '').trim().toLowerCase()
+  if (raw === 'false' || raw === '0' || raw === 'no' || raw === 'off') return false
+  if (raw === 'true' || raw === '1' || raw === 'yes' || raw === 'on') return true
+  return null
+}
+
+export function validateRagFile(file, maxUploadMb = RAG_MAX_UPLOAD_MB) {
+  if (!file) return 'Choose a file to upload.'
+  if (file.size === 0) return 'File is empty.'
+
+  const maxBytes = maxUploadMb * 1024 * 1024
   if (file.size > maxBytes) {
-    return `File is larger than ${RAG_MAX_UPLOAD_MB} MB.`
+    return `File is larger than ${maxUploadMb} MB.`
   }
 
   const name = (file.name || '').toLowerCase()
-  const hasSupportedExt = RAG_ALL_EXTENSIONS.some((ext) => name.endsWith(ext))
-  const isSupportedMime =
-    (file.type || '').startsWith('text/') ||
-    (file.type || '').startsWith('image/')
-
-  if (!hasSupportedExt && !isSupportedMime) {
+  const matchedExt = RAG_ALL_EXTENSIONS.find((ext) => name.endsWith(ext))
+  if (!matchedExt) {
     return 'Unsupported file type. Upload a PDF, DOCX, TXT, MD, PNG, or JPG file.'
+  }
+
+  const mime = (file.type || '').trim().toLowerCase()
+  if (mime && !ALLOWED_MIMES_BY_EXT[matchedExt].has(mime)) {
+    return 'File content type does not match its extension. Upload a valid PDF, DOCX, TXT, MD, PNG, or JPG file.'
   }
 
   return null
 }
 
 export const ragApi = {
+  getConfig: () => apiGet('/ai/documents/config'),
+
   listDocuments: () => apiGet('/ai/documents'),
 
   getDocument: (id) => apiGet(`/ai/documents/${id}`),

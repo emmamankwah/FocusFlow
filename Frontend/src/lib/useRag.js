@@ -1,12 +1,22 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ragApi } from './ragApi'
+import { RAG_MAX_UPLOAD_MB, isUploadsEnabledByEnv, ragApi } from './ragApi'
 
 const DOCUMENTS_KEY = ['rag', 'documents']
+const CONFIG_KEY = ['rag', 'config']
 
 export function useRag() {
   const queryClient = useQueryClient()
   const invalidateDocuments = () =>
     queryClient.invalidateQueries({ queryKey: DOCUMENTS_KEY })
+
+  const envFlag = isUploadsEnabledByEnv()
+
+  const configQuery = useQuery({
+    queryKey: CONFIG_KEY,
+    queryFn: ragApi.getConfig,
+    staleTime: 5 * 60_000,
+    retry: false,
+  })
 
   const documentsQuery = useQuery({
     queryKey: DOCUMENTS_KEY,
@@ -33,8 +43,25 @@ export function useRag() {
     mutationFn: ragApi.queryDocuments,
   })
 
+  const backendUploadsEnabled =
+    typeof configQuery.data?.uploadsEnabled === 'boolean'
+      ? configQuery.data.uploadsEnabled
+      : typeof documentsQuery.data?.uploadsEnabled === 'boolean'
+        ? documentsQuery.data.uploadsEnabled
+        : true
+
+  const uploadsEnabled =
+    envFlag === false ? false : backendUploadsEnabled
+
+  const maxUploadMb =
+    typeof configQuery.data?.maxUploadMb === 'number' && configQuery.data.maxUploadMb > 0
+      ? configQuery.data.maxUploadMb
+      : RAG_MAX_UPLOAD_MB
+
   return {
     documents: documentsQuery.data?.documents ?? [],
+    uploadsEnabled,
+    maxUploadMb,
     isLoading: documentsQuery.isLoading,
     isFetching: documentsQuery.isFetching,
     error: documentsQuery.error ?? null,

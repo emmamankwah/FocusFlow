@@ -3,20 +3,38 @@ import { useForm } from 'react-hook-form'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { emailRules } from '@/lib/validation'
 import usePageTitle from '@/lib/usePageTitle'
-import { getPendingEmail, login } from '@/lib/authApi'
+import { useAuth } from '@/lib/AuthContext'
+import { getPendingEmail } from '@/lib/authApi'
 import AuthLayout from '@/components/AuthLayout'
 import TextField from '@/components/TextField'
 import SubmitButton from '@/components/SubmitButton'
 import FormError from '@/components/FormError'
-import Divider from '@/components/Divider'
-import GoogleButton from '@/components/GoogleButton'
+
+const AUTH_ROUTES = new Set([
+  '/login',
+  '/signup',
+  '/verify-email',
+  '/forgot-password',
+  '/reset-password',
+])
+
+function resolveSafeRedirect(from) {
+  if (typeof from !== 'string') return '/dashboard'
+  const trimmed = from.trim()
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return '/dashboard'
+  if (/^\/[a-zA-Z][a-zA-Z\d+.-]*:/i.test(trimmed)) return '/dashboard'
+  const pathname = trimmed.split(/[?#]/, 1)[0]
+  if (AUTH_ROUTES.has(pathname)) return '/dashboard'
+  return trimmed
+}
 
 export default function Login() {
   usePageTitle('Log in — FocusFlow')
   const [apiError, setApiError] = useState(null)
-  const [notice, setNotice] = useState(null)
+  const [pendingVerifyHint, setPendingVerifyHint] = useState(false)
   const navigate = useNavigate()
   const { state } = useLocation()
+  const { login } = useAuth()
 
   const {
     register,
@@ -26,15 +44,15 @@ export default function Login() {
 
   const onSubmit = async (data) => {
     setApiError(null)
-    setNotice(null)
+    setPendingVerifyHint(false)
 
     try {
       await login(data)
-      navigate(state?.from || '/dashboard', { replace: true })
+      navigate(resolveSafeRedirect(state?.from), { replace: true })
     } catch (err) {
-      if (getPendingEmail() === data.email.trim()) {
-        navigate('/verify-email', { replace: true })
-        return
+      const pending = getPendingEmail()
+      if (pending && pending.toLowerCase() === data.email.trim().toLowerCase() && err?.status === 401) {
+        setPendingVerifyHint(true)
       }
       setApiError(err.message || 'Login failed')
     }
@@ -59,14 +77,17 @@ export default function Login() {
       {state?.reset && (
         <p
           role="status"
-          className="rounded-xl border border-[#2fa86a]/25 bg-[#2fa86a]/10 px-3.5 py-2.5 text-[0.82rem] font-medium text-[#1d7a4c]"
+          className="mb-4 rounded-xl border border-[#2fa86a]/25 bg-[#2fa86a]/10 px-3.5 py-2.5 text-[0.82rem] font-medium text-[#1d7a4c]"
         >
           Password updated. Log in with your new password.
         </p>
       )}
 
       {state?.verified && (
-        <p role="status" className="rounded-xl border border-[#2fa86a]/25 bg-[#2fa86a]/10 px-3.5 py-2.5 text-[0.82rem] font-medium text-[#1d7a4c]">
+        <p
+          role="status"
+          className="mb-4 rounded-xl border border-[#2fa86a]/25 bg-[#2fa86a]/10 px-3.5 py-2.5 text-[0.82rem] font-medium text-[#1d7a4c]"
+        >
           Email verified. Log in to continue.
         </p>
       )}
@@ -103,9 +124,13 @@ export default function Login() {
 
         <FormError message={apiError} />
 
-        {notice && (
-          <p role="status" className="rounded-xl border border-cobalt/15 bg-cobalt/5 px-3.5 py-2.5 text-[0.8rem] text-inkwell/75">
-            {notice}
+        {pendingVerifyHint && (
+          <p className="rounded-xl border border-cobalt/15 bg-cobalt/5 px-3.5 py-2.5 text-[0.8rem] text-inkwell/80">
+            Still waiting to verify this email?{' '}
+            <Link to="/verify-email" className="font-semibold text-cobalt underline underline-offset-4">
+              Enter your verification code
+            </Link>
+            .
           </p>
         )}
 
@@ -113,18 +138,6 @@ export default function Login() {
           Log in
         </SubmitButton>
       </form>
-
-      <div className="my-5">
-        <Divider>or</Divider>
-      </div>
-
-      <GoogleButton
-        onClick={() =>
-          setNotice('Google sign-in is not connected in this preview. Use your email and password.')
-        }
-      >
-        Continue with Google
-      </GoogleButton>
     </AuthLayout>
   )
 }

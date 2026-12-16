@@ -16,7 +16,7 @@ export const sections = [
   { id: 'sec-settings', label: 'Settings', icon: 'gear', group: 'Account' },
 ]
 
-export const typeName = { class: 'Class', focus: 'Focus', rest: 'Rest' }
+export const typeName = { class: 'Class', focus: 'Focus', break: 'Break', rest: 'Rest' }
 
 export const riskStyles = {
   high: { pill: 'border-coral/25 bg-coral/15 text-coral', bar: 'bg-coral' },
@@ -90,11 +90,16 @@ export function riskLabel(p) {
 }
 
 // Only UI preferences are stored locally now; tasks, blocks, and progress
-// come from the planner API.
-export function loadBoard() {
+// come from the planner API. Scoped per user so switching accounts never leaks
+// dismissed suggestions or read notification markers.
+function boardStorageKey(userId) {
+  return userId ? `${STORAGE_KEY}:${userId}` : STORAGE_KEY
+}
+
+export function loadBoard(userId) {
   const fresh = { sugs: {}, read: {} }
   try {
-    const raw = localStorage.getItem(STORAGE_KEY)
+    const raw = localStorage.getItem(boardStorageKey(userId))
     if (!raw) return fresh
     const saved = JSON.parse(raw)
     if (!saved || typeof saved !== 'object') return fresh
@@ -107,10 +112,10 @@ export function loadBoard() {
   }
 }
 
-export function saveBoard(board, date = new Date()) {
+export function saveBoard(board, date = new Date(), userId) {
   try {
     localStorage.setItem(
-      STORAGE_KEY,
+      boardStorageKey(userId),
       JSON.stringify({ day: dayKey(date), sugs: board.sugs, read: board.read }),
     )
   } catch {
