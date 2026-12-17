@@ -11,7 +11,7 @@ def _strip_text(value):
 
 
 StrippedTitle = Annotated[str, BeforeValidator(_strip_text)]
-PositiveDocId = Annotated[int, Field(gt=0)]
+PositiveDocId = Annotated[int, Field(ge=1, le=2_147_483_647)]
 
 
 class Source(BaseModel):

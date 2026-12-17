@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
@@ -23,6 +23,8 @@ BlockStatus = Literal["planned", "completed", "skipped"]
 BlockSource = Literal["auto", "manual"]
 Recurrence = Literal["none", "weekly"]
 Outcome = Literal["completed", "partial", "skipped"]
+
+PG_INT_MAX = 2_147_483_647
 
 
 def _strip_str(value):
@@ -199,12 +201,14 @@ class ScheduleBlockCreate(ApiModel):
     start_at: AwareDatetime
     end_at: AwareDatetime
     kind: BlockKind = "focus"
-    task_id: int | None = Field(default=None, gt=0)
+    task_id: int | None = Field(default=None, ge=1, le=PG_INT_MAX)
 
     @model_validator(mode="after")
     def _check_order(self):
         if self.end_at <= self.start_at:
             raise ValueError("endAt must be after startAt.")
+        if (self.end_at - self.start_at) > timedelta(hours=24):
+            raise ValueError("Block duration must be 24 hours or less.")
         return self
 
 
@@ -213,6 +217,15 @@ class ScheduleBlockUpdate(ApiModel):
     start_at: AwareDatetime | None = None
     end_at: AwareDatetime | None = None
     kind: BlockKind | None = None
+
+    @model_validator(mode="after")
+    def _check_bounds(self):
+        if self.start_at is not None and self.end_at is not None:
+            if self.end_at <= self.start_at:
+                raise ValueError("endAt must be after startAt.")
+            if (self.end_at - self.start_at) > timedelta(hours=24):
+                raise ValueError("Block duration must be 24 hours or less.")
+        return self
 
 
 class UnscheduledTaskOut(ApiModel):
@@ -255,11 +268,20 @@ class ProgressOut(ApiModel):
     average_hours: float
 
 
-class CompleteTaskIn(ApiModel):
+class _CompleteOutcomeIn(ApiModel):
     minutes: int | None = Field(default=None, ge=0, le=1440)
     outcome: Outcome = "completed"
 
+    @model_validator(mode="after")
+    def _check_completed_minutes(self):
+        if self.outcome == "completed" and self.minutes is not None and self.minutes < 1:
+            raise ValueError("minutes must be at least 1 when outcome is 'completed'.")
+        return self
 
-class CompleteBlockIn(ApiModel):
-    minutes: int | None = Field(default=None, ge=0, le=1440)
-    outcome: Outcome = "completed"
+
+class CompleteTaskIn(_CompleteOutcomeIn):
+    pass
+
+
+class CompleteBlockIn(_CompleteOutcomeIn):
+    pass

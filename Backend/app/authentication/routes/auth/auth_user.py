@@ -172,11 +172,26 @@ def logout(
     request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
 ):
+    user_id: int | None = None
     if credentials is not None:
-        user_id = get_current_user_id(credentials)
-    else:
+        try:
+            user_id = get_current_user_id(credentials)
+        except HTTPException as exc:
+            # Expired or invalid Bearer tokens must fall back to the refresh
+            # cookie so logout still terminates the server session and cookies.
+            if exc.status_code != 401:
+                raise
+
+    if user_id is None:
         raw_refresh = request.cookies.get(REFRESH_COOKIE_NAME)
         if not raw_refresh:
+            if credentials is not None:
+                response = JSONResponse(
+                    status_code=401,
+                    content={"error": "Not authenticated.", "detail": "Not authenticated."},
+                )
+                clear_session_cookies(response)
+                return response
             raise HTTPException(status_code=401, detail="Not authenticated.")
         if not validate_csrf(request):
             return JSONResponse(

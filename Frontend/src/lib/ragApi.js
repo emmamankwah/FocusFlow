@@ -17,14 +17,13 @@ const ALLOWED_MIMES_BY_EXT = {
   '.pdf': new Set(['application/pdf', 'application/octet-stream']),
   '.docx': new Set([
     'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-    'application/zip',
     'application/octet-stream',
   ]),
   '.txt': new Set(['text/plain', 'application/octet-stream']),
   '.md': new Set(['text/markdown', 'text/x-markdown', 'text/plain', 'application/octet-stream']),
-  '.png': new Set(['image/png']),
-  '.jpg': new Set(['image/jpeg', 'image/jpg']),
-  '.jpeg': new Set(['image/jpeg', 'image/jpg']),
+  '.png': new Set(['image/png', 'application/octet-stream']),
+  '.jpg': new Set(['image/jpeg', 'application/octet-stream']),
+  '.jpeg': new Set(['image/jpeg', 'application/octet-stream']),
 }
 
 export function isUploadsEnabledByEnv() {
@@ -43,13 +42,13 @@ export function validateRagFile(file, maxUploadMb = RAG_MAX_UPLOAD_MB) {
     return `File is larger than ${maxUploadMb} MB.`
   }
 
-  const name = (file.name || '').toLowerCase()
+  const name = (file.name || '').trim().toLowerCase()
   const matchedExt = RAG_ALL_EXTENSIONS.find((ext) => name.endsWith(ext))
   if (!matchedExt) {
     return 'Unsupported file type. Upload a PDF, DOCX, TXT, MD, PNG, or JPG file.'
   }
 
-  const mime = (file.type || '').trim().toLowerCase()
+  const mime = (file.type || '').split(';')[0].trim().toLowerCase()
   if (mime && !ALLOWED_MIMES_BY_EXT[matchedExt].has(mime)) {
     return 'File content type does not match its extension. Upload a valid PDF, DOCX, TXT, MD, PNG, or JPG file.'
   }

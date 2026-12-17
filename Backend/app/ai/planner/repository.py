@@ -6,9 +6,12 @@ another account's plan. Connection handling mirrors ``vector_store.py``.
 
 from __future__ import annotations
 
+import contextvars
 import logging
 from contextlib import contextmanager
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
+
+import psycopg2
 
 from app.authentication.settings.db import database_connection
 
@@ -59,7 +62,40 @@ class NotFoundError(LookupError):
     """Raised when a referenced user-owned resource does not exist."""
 
 
+_active_lock_conn: contextvars.ContextVar[tuple[int, object] | None] = (
+    contextvars.ContextVar("planner_active_lock_conn", default=None)
+)
+
+
+class _NonClosingConnection:
+    """Proxy reusing an active locked connection without closing it early."""
+
+    def __init__(self, conn) -> None:
+        self._conn = conn
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        if exc_type is not None:
+            try:
+                self._conn.rollback()
+            except Exception:
+                pass
+        return False
+
+    def close(self) -> None:
+        # Lifecycle is owned by the outer planner_lock() context manager.
+        return None
+
+
 def _connect():
+    active = _active_lock_conn.get()
+    if active is not None:
+        return _NonClosingConnection(active[1])
     connection = database_connection()
     if connection is None:
         raise ConnectionError("Database connection failed.")
@@ -69,8 +105,17 @@ def _connect():
 @contextmanager
 def planner_lock(user_id: int):
     """Serialize recalculation and manual block mutations per user."""
+    active = _active_lock_conn.get()
+    if active is not None:
+        active_user_id, _ = active
+        if active_user_id == user_id:
+            yield
+            return
+        raise RuntimeError("Cannot nest planner_lock for a different user.")
+
     connection = _connect()
     locked = False
+    token = None
     try:
         with connection.cursor() as cursor:
             cursor.execute("SET lock_timeout = '5s'")
@@ -80,18 +125,47 @@ def planner_lock(user_id: int):
             )
         connection.commit()
         locked = True
+        token = _active_lock_conn.set((user_id, connection))
         yield
     finally:
+        if token is not None:
+            _active_lock_conn.reset(token)
         if locked:
             try:
+                status = getattr(
+                    connection, "status", psycopg2.extensions.STATUS_READY
+                )
+                if status != psycopg2.extensions.STATUS_READY:
+                    connection.rollback()
                 with connection.cursor() as cursor:
+                    cursor.execute("RESET lock_timeout")
                     cursor.execute(
                         "SELECT pg_advisory_unlock(%s, %s)",
                         (LOCK_NAMESPACE, user_id),
                     )
                 connection.commit()
             except Exception:
-                logger.warning("Failed to explicitly unlock planner advisory lock for user %s", user_id)
+                logger.warning(
+                    "Failed to explicitly unlock planner advisory lock for user %s",
+                    user_id,
+                )
+                try:
+                    connection.rollback()
+                except Exception:
+                    pass
+                # Never return a connection that may still hold a session-level
+                # advisory lock back to the pool.
+                raw_conn = getattr(connection, "_conn", None)
+                if raw_conn is not None:
+                    try:
+                        raw_conn.close()
+                    except Exception:
+                        pass
+        else:
+            try:
+                connection.rollback()
+            except Exception:
+                pass
         connection.close()
 
 
@@ -128,6 +202,39 @@ def _execute(query: str, params: tuple):
         raise
     finally:
         connection.close()
+
+
+def _delete_planned_blocks_for_task(
+    cursor,
+    user_id: int,
+    task_id: int,
+    exclude_block_id: int | None = None,
+) -> None:
+    """Delete remaining planned blocks attached to a done or archived task."""
+    query = (
+        "DELETE FROM schedule_blocks "
+        "WHERE user_id = %s AND task_id = %s AND status = 'planned'"
+    )
+    params: list = [user_id, task_id]
+    if exclude_block_id is not None:
+        query += " AND id <> %s"
+        params.append(exclude_block_id)
+    cursor.execute(query, tuple(params))
+
+
+def _require_active_task_for_block(cursor, user_id: int, task_id: int) -> None:
+    """Lock and ensure the referenced task exists and is neither done nor archived."""
+    cursor.execute(
+        "SELECT status FROM tasks WHERE id = %s AND user_id = %s FOR UPDATE",
+        (task_id, user_id),
+    )
+    task = cursor.fetchone()
+    if task is None:
+        raise NotFoundError("Task not found.")
+    if task["status"] in ("done", "archived"):
+        raise ConflictError(
+            "Cannot attach a planned block to a completed or archived task."
+        )
 
 
 def get_settings(user_id: int) -> dict:
@@ -261,6 +368,8 @@ def update_task(user_id: int, task_id: int, values: dict) -> dict | None:
                 tuple(params),
             )
             row = cursor.fetchone()
+            if row is not None and row["status"] in ("done", "archived"):
+                _delete_planned_blocks_for_task(cursor, user_id, task_id)
         connection.commit()
         return dict(row) if row else None
     except Exception:
@@ -284,6 +393,8 @@ def complete_task(
     minutes: int | None,
     outcome: str,
 ) -> dict | None:
+    if outcome == "completed" and minutes is not None and minutes < 1:
+        raise ValueError("minutes must be at least 1 when outcome is 'completed'.")
     connection = _connect()
     try:
         with connection.cursor() as cursor:
@@ -324,6 +435,8 @@ def complete_task(
                 "VALUES (%s, %s, NULL, %s, %s)",
                 (user_id, task_id, done, outcome),
             )
+            if updated["status"] in ("done", "archived"):
+                _delete_planned_blocks_for_task(cursor, user_id, task_id)
         connection.commit()
         return dict(updated)
     except Exception:
@@ -395,6 +508,12 @@ def get_event(user_id: int, event_id: int) -> dict | None:
 
 
 def create_event(user_id: int, values: dict) -> dict:
+    recurrence = values.get("recurrence", "none")
+    start_at = None if recurrence == "weekly" else values.get("start_at")
+    end_at = None if recurrence == "weekly" else values.get("end_at")
+    weekday = values.get("weekday") if recurrence == "weekly" else None
+    start_time = values.get("start_time") if recurrence == "weekly" else None
+    end_time = values.get("end_time") if recurrence == "weekly" else None
     row = _execute(
         "INSERT INTO fixed_events "
         "(user_id, title, recurrence, start_at, end_at, weekday, start_time, end_time) "
@@ -402,12 +521,12 @@ def create_event(user_id: int, values: dict) -> dict:
         (
             user_id,
             values["title"],
-            values.get("recurrence", "none"),
-            values.get("start_at"),
-            values.get("end_at"),
-            values.get("weekday"),
-            values.get("start_time"),
-            values.get("end_time"),
+            recurrence,
+            start_at,
+            end_at,
+            weekday,
+            start_time,
+            end_time,
         ),
     )
     return dict(row)
@@ -445,6 +564,9 @@ def update_event(user_id: int, event_id: int, values: dict) -> dict | None:
                     raise ValueError("One-off events need startAt and endAt.")
                 if merged["end_at"] <= merged["start_at"]:
                     raise ValueError("endAt must be after startAt.")
+                merged["weekday"] = None
+                merged["start_time"] = None
+                merged["end_time"] = None
             else:
                 if (
                     merged["weekday"] is None
@@ -454,6 +576,8 @@ def update_event(user_id: int, event_id: int, values: dict) -> dict | None:
                     raise ValueError("Weekly events need weekday, startTime and endTime.")
                 if merged["end_time"] <= merged["start_time"]:
                     raise ValueError("endTime must be after startTime.")
+                merged["start_at"] = None
+                merged["end_at"] = None
 
             assignments = ", ".join(f"{name} = %s" for name in fields)
             params = [merged[name] for name in fields]
@@ -572,17 +696,18 @@ def _clear_overlapping_unlocked_auto_blocks(
 
 
 def create_block(user_id: int, values: dict) -> dict:
+    start_at = values["start_at"]
+    end_at = values["end_at"]
+    if end_at <= start_at:
+        raise ValueError("endAt must be after startAt.")
+    if (end_at - start_at) > timedelta(hours=24):
+        raise ValueError("Block duration must be 24 hours or less.")
     connection = _connect()
     try:
         with connection.cursor() as cursor:
             task_id = values.get("task_id")
             if task_id is not None:
-                cursor.execute(
-                    "SELECT 1 FROM tasks WHERE id = %s AND user_id = %s",
-                    (task_id, user_id),
-                )
-                if cursor.fetchone() is None:
-                    raise NotFoundError("Task not found.")
+                _require_active_task_for_block(cursor, user_id, task_id)
 
             if _overlaps(
                 cursor,
@@ -635,10 +760,22 @@ def update_block(user_id: int, block_id: int, values: dict) -> dict | None:
                 connection.rollback()
                 return None
 
+            if current["status"] in ("completed", "skipped"):
+                raise ConflictError("Completed or skipped blocks cannot be modified.")
+
+            for candidate_task_id in {
+                tid
+                for tid in (current["task_id"], values.get("task_id"))
+                if tid is not None
+            }:
+                _require_active_task_for_block(cursor, user_id, candidate_task_id)
+
             start_at = values.get("start_at", current["start_at"])
             end_at = values.get("end_at", current["end_at"])
             if end_at <= start_at:
                 raise ValueError("endAt must be after startAt.")
+            if (end_at - start_at) > timedelta(hours=24):
+                raise ValueError("Block duration must be 24 hours or less.")
             if _overlaps(
                 cursor,
                 user_id,
@@ -688,6 +825,8 @@ def complete_block(
     minutes: int | None,
     outcome: str,
 ) -> dict | None:
+    if outcome == "completed" and minutes is not None and minutes < 1:
+        raise ValueError("minutes must be at least 1 when outcome is 'completed'.")
     connection = _connect()
     try:
         with connection.cursor() as cursor:
@@ -717,27 +856,49 @@ def complete_block(
             )
             if outcome == "skipped":
                 used = 0
+            elif outcome == "completed":
+                effective_block_minutes = max(1, block_minutes)
+                used = (
+                    effective_block_minutes
+                    if minutes is None
+                    else max(1, min(minutes, effective_block_minutes))
+                )
             else:
                 used = block_minutes if minutes is None else min(minutes, block_minutes)
 
             if block["task_id"] is not None and used > 0:
                 cursor.execute(
-                    "SELECT remaining_minutes FROM tasks "
+                    "SELECT remaining_minutes, status FROM tasks "
                     "WHERE user_id = %s AND id = %s FOR UPDATE",
                     (user_id, block["task_id"]),
                 )
                 task = cursor.fetchone()
-                if task is not None:
+                if task is not None and task["status"] not in ("done", "archived"):
                     remaining = max(0, int(task["remaining_minutes"]) - used)
+                    new_status = "done" if remaining == 0 else "in_progress"
                     cursor.execute(
                         "UPDATE tasks SET remaining_minutes = %s, status = %s, "
                         "updated_at = now() WHERE user_id = %s AND id = %s",
                         (
                             remaining,
-                            "done" if remaining == 0 else "in_progress",
+                            new_status,
                             user_id,
                             block["task_id"],
                         ),
+                    )
+                    if new_status in ("done", "archived"):
+                        _delete_planned_blocks_for_task(
+                            cursor,
+                            user_id,
+                            block["task_id"],
+                            exclude_block_id=block_id,
+                        )
+                elif task is not None and task["status"] in ("done", "archived"):
+                    _delete_planned_blocks_for_task(
+                        cursor,
+                        user_id,
+                        block["task_id"],
+                        exclude_block_id=block_id,
                     )
 
             if block["kind"] == "focus":

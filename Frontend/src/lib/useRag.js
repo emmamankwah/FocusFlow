@@ -22,6 +22,12 @@ export function useRag() {
     queryKey: DOCUMENTS_KEY,
     queryFn: ragApi.listDocuments,
     retry: false,
+    refetchInterval: (query) => {
+      const docs = query.state.data?.documents
+      return Array.isArray(docs) && docs.some((doc) => doc.status === 'processing')
+        ? 3000
+        : false
+    },
   })
 
   const uploadMutation = useMutation({

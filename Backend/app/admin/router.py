@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import logging
-from typing import Literal
+from typing import Annotated, Literal
 
 import psycopg2
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, ConfigDict
 
-from app.authentication.repository.authentication.user_repo import set_user_role
+from app.authentication.repository.authentication.user_repo import (
+    resolve_effective_role,
+    set_user_role,
+)
 from app.authentication.security.current_user import require_admin_user_id
 
 from . import repository as admin_repo
@@ -41,7 +44,7 @@ def platform_analytics(
 
 @router.patch("/users/{target_user_id}/role")
 def update_user_role(
-    target_user_id: int,
+    target_user_id: Annotated[int, Path(ge=1, le=2_147_483_647)],
     payload: RoleUpdateIn,
     admin_id: int = Depends(require_admin_user_id),
 ):
@@ -65,5 +68,5 @@ def update_user_role(
         "id": updated["id"],
         "username": updated["username"],
         "email": updated["email"],
-        "role": updated["role"],
+        "role": resolve_effective_role(updated),
     }

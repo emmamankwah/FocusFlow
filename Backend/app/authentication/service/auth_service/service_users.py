@@ -10,8 +10,8 @@ verified account.
 """
 
 import logging
+import math
 import os
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict
 
@@ -30,25 +30,22 @@ from app.authentication.repository.authentication.user_repo import (
     delete_pending_user,
     email_in_use_exact,
     get_active_session_user_id,
-    get_pending_email_change,
     get_pending_user,
     get_user_by_email,
     get_user_by_id,
-    get_user_otp,
-    increment_attempts,
-    increment_email_change_attempts,
     move_pending_user_to_users,
+    reset_password_with_otp,
     resolve_effective_role,
     revoke_user_sessions,
     rotate_auth_session,
     save_otp,
     save_pending_email_change,
     save_pending_user,
-    update_user_email_and_bump_version,
-    update_user_password,
     update_user_password_by_id,
     update_user_profile,
     username_in_use,
+    verify_email_change_attempt,
+    verify_otp_attempt,
 )
 from app.authentication.security.rate_limit import RedisSlidingWindowLimiter
 from app.authentication.security.secure_users import (
@@ -169,6 +166,10 @@ def _email_change_key(user_id: int, email: str) -> str:
     return f"{user_id}:{email.strip().lower()}"
 
 
+def _retry_after_seconds(seconds: float) -> int:
+    return max(1, math.ceil(seconds))
+
+
 def _ip_rate_limit_error(
     client_ip: str | None,
     action: str,
@@ -179,13 +180,13 @@ def _ip_rate_limit_error(
     if wait:
         return {
             "error": f"Too many {action}. Try again in {_wait_text(wait)}.",
-            "retryAfter": int(wait + 0.999),
+            "retryAfter": _retry_after_seconds(wait),
         }
     return None
 
 
 def _wait_text(seconds: float) -> str:
-    whole = max(1, int(seconds + 0.999))
+    whole = _retry_after_seconds(seconds)
     if whole < 60:
         return f"{whole} second{'s' if whole != 1 else ''}"
     minutes = (whole + 59) // 60
@@ -249,34 +250,20 @@ def check_otp(email: str, otp: str) -> str | None:
     if wait:
         return f"Too many failed attempts. Try again in {_wait_text(wait)}."
 
-    otp_data = get_user_otp(email)
-
-    if not otp_data or not otp_data["hash_otp"]:
-        return "No active verification code. Request a new one."
-
-    expired_at = otp_data["expired_at"]
-    if expired_at is None:
-        return "Verification code expired. Request a new one."
-
-    # The column may be TIMESTAMP (naive) or TIMESTAMPTZ (aware). Build the
-    # current time in the same form so the comparison never raises.
-    now = (
-        datetime.now(expired_at.tzinfo)
-        if expired_at.tzinfo is not None
-        else datetime.now(timezone.utc).replace(tzinfo=None)
+    result = verify_otp_attempt(
+        email,
+        lambda hashed: secure_verify_otp(otp.strip(), hashed),
     )
-    if expired_at < now:
+    status = result["status"]
+    if status == "missing":
+        return "No active verification code. Request a new one."
+    if status == "expired":
         return "Verification code expired. Request a new one."
-
-    if otp_data["attempts"] >= otp_data["total_attempts"]:
+    if status == "exhausted":
         return "Too many attempts. Request a new code."
-
-    if not secure_verify_otp(otp.strip(), otp_data["hash_otp"]):
+    if status == "invalid":
         otp_verify_limiter.hit(_rate_limit_key(email))
-        row = increment_attempts(email) or {}
-        attempts = row.get("attempts", otp_data["attempts"] + 1)
-        total = row.get("total_attempts", otp_data["total_attempts"])
-        remaining = total - attempts
+        remaining = int(result["total_attempts"]) - int(result["attempts"])
         if remaining <= 0:
             return "Too many attempts. Request a new code."
         return f"Invalid code. {remaining} attempt(s) left."
@@ -385,7 +372,7 @@ def login_user(
         return {
             "error": "Too many failed login attempts. "
             f"Try again in {_wait_text(wait)}.",
-            "retryAfter": int(wait + 0.999),
+            "retryAfter": _retry_after_seconds(wait),
         }
 
     existing_user = get_user_by_email(email)
@@ -550,7 +537,7 @@ def change_password(
                 "Too many failed password attempts. "
                 f"Try again in {_wait_text(wait)}."
             ),
-            "retryAfter": int(wait + 0.999),
+            "retryAfter": _retry_after_seconds(wait),
         }
 
     user = get_user_by_id(user_id)
@@ -596,7 +583,7 @@ def request_email_change(
                 "Too many failed password attempts. "
                 f"Try again in {_wait_text(wait)}."
             ),
-            "retryAfter": int(wait + 0.999),
+            "retryAfter": _retry_after_seconds(wait),
         }
 
     user = get_user_by_id(user_id)
@@ -664,60 +651,45 @@ def verify_email_change(
     client_ip: str | None = None,
     user_agent: str | None = None,
 ) -> Dict[str, object]:
-    pending = get_pending_email_change(user_id)
+    ip_limited = _ip_rate_limit_error(client_ip, "verification attempts")
+    if ip_limited:
+        return ip_limited
 
-    if not pending:
+    result = verify_email_change_attempt(
+        user_id,
+        lambda hashed: secure_verify_otp(otp.strip(), hashed),
+        lambda new_email: email_change_verify_limiter.retry_after(
+            _email_change_key(user_id, new_email)
+        ),
+    )
+    status = result["status"]
+    if status == "missing":
         return {"error": "No active email change. Request a new one."}
-
-    new_email = pending["new_email"]
-    key = _email_change_key(user_id, new_email)
-
-    wait = email_change_verify_limiter.retry_after(key)
-    if wait:
+    if status == "rate_limited":
+        wait = float(result["wait"])
         return {
-            "error": f"Too many failed attempts. Try again in {_wait_text(wait)}."
+            "error": f"Too many failed attempts. Try again in {_wait_text(wait)}.",
+            "retryAfter": _retry_after_seconds(wait),
         }
-
-    expires_at = pending["expires_at"]
-    if expires_at is None:
-        delete_pending_email_change(user_id)
+    if status == "expired":
         return {"error": "Verification code expired. Request a new one."}
-
-    now = datetime.now(timezone.utc)
-    if expires_at.tzinfo is None:
-        expires_at = expires_at.replace(tzinfo=timezone.utc)
-    if expires_at < now:
-        delete_pending_email_change(user_id)
-        return {"error": "Verification code expired. Request a new one."}
-
-    if pending["attempts"] >= pending["total_attempts"]:
+    if status == "exhausted":
         return {"error": "Too many attempts. Request a new code."}
-
-    if not secure_verify_otp(otp.strip(), pending["otp_hash"]):
-        email_change_verify_limiter.hit(key)
-        row = increment_email_change_attempts(user_id) or {}
-        attempts = row.get("attempts", pending["attempts"] + 1)
-        total = row.get("total_attempts", pending["total_attempts"])
-        remaining = total - attempts
+    if status == "invalid":
+        new_email = result["new_email"]
+        email_change_verify_limiter.hit(_email_change_key(user_id, new_email))
+        remaining = int(result["total_attempts"]) - int(result["attempts"])
         if remaining <= 0:
             return {"error": "Too many attempts. Request a new code."}
         return {"error": f"Invalid code. {remaining} attempt(s) left."}
-
-    user = get_user_by_id(user_id)
-    if not user:
-        delete_pending_email_change(user_id)
+    if status == "user_missing":
         return {"error": "User not found."}
+    if status == "conflict":
+        return {"error": "Email already in use."}
 
-    old_email = user["email"]
-
-    try:
-        token_version = update_user_email_and_bump_version(user_id, new_email)
-    except ValueError as exc:
-        delete_pending_email_change(user_id)
-        return {"error": str(exc)}
-    except Exception:
-        logger.exception("Could not complete email change for user %s", user_id)
-        return {"error": "Could not complete the email change. Please try again."}
+    old_email = result["old_email"]
+    new_email = result["new_email"]
+    token_version = int(result["token_version"])
 
     try:
         send_email_change_notice(old_email, new_email)
@@ -820,7 +792,7 @@ def resend_otp(
         return {
             "error": "Too many verification emails requested. "
             f"Try again in {_wait_text(exc.retry_after)}.",
-            "retryAfter": int(exc.retry_after + 0.999),
+            "retryAfter": _retry_after_seconds(exc.retry_after),
         }
     except Exception:
         logger.exception("Could not resend verification email to %s", email)
@@ -844,7 +816,7 @@ def verify_otp(
     if wait:
         return {
             "error": f"Too many failed attempts. Try again in {_wait_text(wait)}.",
-            "retryAfter": int(wait + 0.999),
+            "retryAfter": _retry_after_seconds(wait),
         }
 
     if not get_pending_user(email):
@@ -859,9 +831,9 @@ def verify_otp(
     try:
         move_pending_user_to_users(email)
     except ValueError as exc:
-        if "Username already in use" in str(exc):
+        if "already in use" in str(exc):
             # The staged row can never be promoted; free the email so the
-            # user can register again with a different username.
+            # user can register again with updated details.
             delete_pending_user(email)
             clear_otp(email)
             return {"error": str(exc)}
@@ -886,14 +858,20 @@ def reset_password(
     if client_ip and auth_ip_limiter.hit(_rate_limit_key(client_ip)):
         return {"error": RESET_OTP_ERROR}
 
-    error_check = _reset_otp_error(email, otp)
-    if error_check:
-        return {"error": error_check}
-
-    token_version = update_user_password(email, hash_password(new_password))
-    if token_version is None:
+    wait = otp_verify_limiter.retry_after(_rate_limit_key(email))
+    if wait:
         return {"error": RESET_OTP_ERROR}
 
-    clear_otp(email)
+    result = reset_password_with_otp(
+        email,
+        lambda hashed: secure_verify_otp(otp.strip(), hashed),
+        lambda: hash_password(new_password),
+    )
+    status = result["status"]
+    if status == "invalid":
+        otp_verify_limiter.hit(_rate_limit_key(email))
+        return {"error": RESET_OTP_ERROR}
+    if status != "ok":
+        return {"error": RESET_OTP_ERROR}
 
     return {"message": "Password reset successfully."}

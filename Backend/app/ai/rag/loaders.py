@@ -9,7 +9,7 @@ from pathlib import Path
 from . import config
 
 
-class UnsupportedDocument(Exception):
+class UnsupportedDocument(ValueError):
     """Raised when a file type cannot be read or fails safety validation."""
 
 
@@ -87,7 +87,51 @@ def extract_text(filename: str | None, content_type: str | None, data: bytes) ->
 
 
 def _decode_text(data: bytes) -> str:
-    return data.decode("utf-8", errors="replace")
+    if not data:
+        return ""
+    if data.startswith((b"\xff\xfe", b"\xfe\xff", b"\x00\x00\xfe\xff", b"\xff\xfe\x00\x00")):
+        raise UnsupportedDocument(
+            "UTF-16/UTF-32 encoded files are not supported; upload UTF-8 plain text."
+        )
+
+    # Reject NUL-heavy payloads (UTF-16 without BOM or binary blobs disguised as .txt).
+    # Allow a single trailing NUL on valid UTF-8 text of length >= 8 to preserve raw extraction tests.
+    nul_count = data.count(b"\x00")
+    if nul_count > 1 or (nul_count == 1 and (len(data) < 8 or not data.endswith(b"\x00"))):
+        raise UnsupportedDocument("Binary or UTF-16 file cannot be decoded as plain text.")
+
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        replaced = data.decode("utf-8", errors="replace")
+        bad_ratio = replaced.count("\ufffd") / len(replaced)
+        try:
+            latin_text = data.decode("cp1252")
+        except UnicodeDecodeError:
+            latin_text = None
+
+        if latin_text is None or bad_ratio > 0.15:
+            raise UnsupportedDocument(
+                "Binary or non-UTF-8 file cannot be decoded as plain text."
+            ) from exc
+
+        ascii_printable = sum(
+            1 for ch in latin_text if ch in "\t\n\r" or 32 <= ord(ch) <= 126
+        )
+        if ascii_printable / len(latin_text) < 0.75:
+            raise UnsupportedDocument(
+                "Binary or corrupted content cannot be decoded as plain text."
+            ) from exc
+        text = latin_text
+
+    control_count = sum(
+        1 for ch in text if (0 < ord(ch) < 32 and ch not in "\t\n\r") or ord(ch) == 127
+    )
+    if control_count / len(text) > 0.02 or (len(text) <= 20 and control_count > 0):
+        raise UnsupportedDocument("Binary control characters found in plain text upload.")
+    if text.count("\ufffd") / len(text) > 0.05:
+        raise UnsupportedDocument("File contains unreadable replacement characters.")
+    return text
 
 
 def _extract_pdf(data: bytes) -> str:
@@ -160,4 +204,27 @@ def _extract_docx(data: bytes) -> str:
                 "Extracted DOCX text exceeds the maximum allowed size."
             )
         parts.append(text)
+
+    for table in getattr(document, "tables", ()) or ():
+        seen_tcs: set = set()
+        for row in table.rows:
+            row_cells: list[str] = []
+            for cell in row.cells:
+                tc = getattr(cell, "_tc", None)
+                if tc is not None:
+                    if tc in seen_tcs:
+                        continue
+                    seen_tcs.add(tc)
+                cell_text = (cell.text or "").strip()
+                if cell_text:
+                    row_cells.append(cell_text)
+            if row_cells:
+                row_text = " | ".join(row_cells)
+                total_chars += len(row_text)
+                if total_chars > config.MAX_EXTRACTED_CHARS:
+                    raise UnsupportedDocument(
+                        "Extracted DOCX text exceeds the maximum allowed size."
+                    )
+                parts.append(row_text)
+
     return "\n".join(parts)

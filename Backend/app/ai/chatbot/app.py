@@ -13,10 +13,12 @@ import os
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.ai.planner import service as planner_service
 from app.ai.rate_limit import ai_user_rate_limit
 from app.ai.response_cache import response_cache
+from app.authentication.security.rate_limit import RateLimitUnavailable
 
 from . import chat_service, models
 
@@ -39,9 +41,12 @@ def chat(
     context: str | None = None
     try:
         context = planner_service.build_context(user_id) or None
-    except Exception:
+    except Exception as exc:
         logger.exception("Could not build planner context for user %s", user_id)
-        context = None
+        raise HTTPException(
+            status_code=503,
+            detail="Could not load planner context. Please try again.",
+        ) from exc
 
     key = response_cache.make_key(
         user_id,
@@ -82,6 +87,14 @@ app = FastAPI(
     version="0.1.0",
     description="AI chatbot backend with server-side planner grounding.",
 )
+
+
+@app.exception_handler(RateLimitUnavailable)
+async def rate_limit_unavailable_handler(_request, exc: RateLimitUnavailable):
+    return JSONResponse(
+        status_code=503,
+        content={"error": str(exc), "detail": str(exc)},
+    )
 
 _CORS_ORIGINS = [
     origin.strip()

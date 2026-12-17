@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 
 from fastapi import Depends, HTTPException, Request
@@ -42,7 +43,7 @@ planner_mutation_limiter = RedisSlidingWindowLimiter(
 
 
 def _wait_text(seconds: float) -> str:
-    whole = max(1, int(seconds + 0.999))
+    whole = max(1, math.ceil(seconds))
     if whole < 60:
         return f"{whole} second{'s' if whole != 1 else ''}"
     minutes = (whole + 59) // 60
@@ -55,7 +56,7 @@ def _enforce(identity: str, limiter: RedisSlidingWindowLimiter | None = None) ->
     if wait <= 0:
         return
 
-    retry_after = max(1, int(wait + 0.999))
+    retry_after = max(1, math.ceil(wait))
     raise HTTPException(
         status_code=429,
         detail=f"Too many AI requests. Try again in {_wait_text(wait)}.",

@@ -62,8 +62,12 @@ def _normalise_base_url(base_url: str | None) -> str | None:
     cleaned = base_url.strip().rstrip("/")
     if not cleaned:
         return None
-    if "openrouter.ai" in cleaned and not cleaned.endswith("/v1"):
-        cleaned = f"{cleaned}/api/v1"
+    lowered = cleaned.lower()
+    if "openrouter.ai" in lowered and not lowered.endswith("/v1"):
+        if lowered.endswith("/api"):
+            cleaned = f"{cleaned}/v1"
+        else:
+            cleaned = f"{cleaned}/api/v1"
     return cleaned
 
 

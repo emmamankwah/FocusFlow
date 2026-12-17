@@ -7,6 +7,8 @@ import {
   clearAuthenticatedSession,
   ensureCsrfToken,
   getToken,
+  markAuthInvalidated,
+  notifyCrossTabLogout,
   refreshAccessToken,
   setToken,
 } from '@/lib/api'
@@ -122,6 +124,7 @@ export function clearSession() {
 }
 
 export async function logout() {
+  markAuthInvalidated()
   try {
     const csrf = await ensureCsrfToken()
     const headers = csrf ? { 'X-CSRF-Token': csrf } : {}
@@ -132,6 +135,7 @@ export async function logout() {
     // Best effort: always clear local state even if the server call fails.
   } finally {
     clearSession()
+    notifyCrossTabLogout()
   }
 }
 

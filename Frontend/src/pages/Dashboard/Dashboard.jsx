@@ -458,29 +458,55 @@ function PlannerSettingsForm({ settings, onSave }) {
     }
   }
 
+  function parseNumberField(raw) {
+    if (typeof raw === 'number') return Number.isFinite(raw) ? raw : NaN
+    const trimmed = String(raw ?? '').trim()
+    if (!trimmed) return NaN
+    const parsed = Number(trimmed)
+    return Number.isFinite(parsed) ? parsed : NaN
+  }
+
   async function handleSubmit(event) {
     event.preventDefault()
-    const minBlock = Number(draft.minBlockMinutes)
-    const maxBlock = Number(draft.maxBlockMinutes)
-    const breakMins = Number(draft.breakMinutes)
-    const horizon = Number(draft.horizonDays)
-    const dailyGoalMinutes = Math.round(Number(draft.dailyGoalHours) * 60)
-    const weeklyGoalMinutes = Math.round(Number(draft.weeklyGoalHours) * 60)
+    const minBlock = parseNumberField(draft.minBlockMinutes)
+    const maxBlock = parseNumberField(draft.maxBlockMinutes)
+    const breakMins = parseNumberField(draft.breakMinutes)
+    const horizon = parseNumberField(draft.horizonDays)
+    const dailyGoalHours = parseNumberField(draft.dailyGoalHours)
+    const weeklyGoalHours = parseNumberField(draft.weeklyGoalHours)
+    const dailyGoalMinutes = Math.round(dailyGoalHours * 60)
+    const weeklyGoalMinutes = Math.round(weeklyGoalHours * 60)
 
     if (!draft.timezone.trim()) {
       setError('Enter an IANA timezone (e.g. UTC or America/New_York).')
       return
     }
-    if (Number.isNaN(minBlock) || Number.isNaN(maxBlock) || maxBlock < minBlock) {
-      setError('Max block length must be greater than or equal to min block length.')
-      return
-    }
-    if (Number.isNaN(dailyGoalMinutes) || dailyGoalMinutes < 0 || dailyGoalMinutes > 1440) {
+    if (Number.isNaN(dailyGoalHours) || dailyGoalMinutes < 0 || dailyGoalMinutes > 1440) {
       setError('Daily goal must be between 0 and 24 hours.')
       return
     }
-    if (Number.isNaN(weeklyGoalMinutes) || weeklyGoalMinutes < 0 || weeklyGoalMinutes > 10080) {
+    if (Number.isNaN(weeklyGoalHours) || weeklyGoalMinutes < 0 || weeklyGoalMinutes > 10080) {
       setError('Weekly goal must be between 0 and 168 hours.')
+      return
+    }
+    if (!Number.isInteger(minBlock) || minBlock < 5 || minBlock > 120) {
+      setError('Min block length must be a whole number between 5 and 120 minutes.')
+      return
+    }
+    if (!Number.isInteger(maxBlock) || maxBlock < 15 || maxBlock > 240) {
+      setError('Max block length must be a whole number between 15 and 240 minutes.')
+      return
+    }
+    if (maxBlock < minBlock) {
+      setError('Max block length must be greater than or equal to min block length.')
+      return
+    }
+    if (!Number.isInteger(breakMins) || breakMins < 0 || breakMins > 60) {
+      setError('Break between blocks must be a whole number between 0 and 60 minutes.')
+      return
+    }
+    if (!Number.isInteger(horizon) || horizon < 1 || horizon > 60) {
+      setError('Planning horizon must be a whole number between 1 and 60 days.')
       return
     }
 
@@ -489,10 +515,10 @@ function PlannerSettingsForm({ settings, onSave }) {
     try {
       await onSave({
         timezone: draft.timezone.trim(),
-        horizonDays: Math.max(1, Math.min(60, Math.round(horizon || 14))),
-        maxBlockMinutes: Math.max(15, Math.min(240, Math.round(maxBlock))),
-        minBlockMinutes: Math.max(5, Math.min(120, Math.round(minBlock))),
-        breakMinutes: Math.max(0, Math.min(60, Math.round(Number.isNaN(breakMins) ? 10 : breakMins))),
+        horizonDays: horizon,
+        maxBlockMinutes: maxBlock,
+        minBlockMinutes: minBlock,
+        breakMinutes: breakMins,
         dailyGoalMinutes,
         weeklyGoalMinutes,
       })
@@ -507,7 +533,7 @@ function PlannerSettingsForm({ settings, onSave }) {
     'h-9 w-full rounded-lg border border-line bg-surface px-2.5 text-[0.8rem] text-ink outline-none transition focus:border-amber/60 focus:ring-2 focus:ring-amber/20'
 
   return (
-    <form onSubmit={handleSubmit} className="mt-5 border-t border-line/60 pt-5">
+    <form onSubmit={handleSubmit} noValidate className="mt-5 border-t border-line/60 pt-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <SectionLabel>Planner preferences</SectionLabel>

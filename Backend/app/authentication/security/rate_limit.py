@@ -105,35 +105,43 @@ local member = ARGV[2]
 local rule_count = tonumber(ARGV[3])
 
 local time_parts = redis.call('TIME')
-local now = tonumber(time_parts[1]) * 1000 + tonumber(time_parts[2]) / 1000
+local now = tonumber(time_parts[1]) * 1000 + math.floor(tonumber(time_parts[2]) / 1000)
 local longest_window = 0
 for i = 1, rule_count do
     local window = tonumber(ARGV[4 + (i - 1) * 2 + 1])
     if window > longest_window then longest_window = window end
 end
 
-redis.call('ZREMRANGEBYSCORE', key, '-inf', now - longest_window)
+redis.call('ZREMRANGEBYSCORE', key, '-inf', string.format('%.0f', math.floor(now - longest_window)))
 local retry_ms = 0
+local blocked = false
 for i = 1, rule_count do
     local limit = tonumber(ARGV[4 + (i - 1) * 2])
     local window = tonumber(ARGV[4 + (i - 1) * 2 + 1])
-    local lower = now - window
-    local count = redis.call('ZCOUNT', key, '(' .. lower, '+inf')
+    local lower = math.floor(now - window)
+    local lower_bound = string.format('(%.0f', lower)
+    local count = redis.call('ZCOUNT', key, lower_bound, '+inf')
     if count >= limit then
+        blocked = true
         local blocking = redis.call(
-            'ZRANGEBYSCORE', key, '(' .. lower, '+inf',
+            'ZRANGEBYSCORE', key, lower_bound, '+inf',
             'WITHSCORES', 'LIMIT', count - limit, 1
         )
+        local wait = 1
         if #blocking >= 2 then
-            local wait = tonumber(blocking[2]) + window - now
-            if wait > retry_ms then retry_ms = wait end
+            wait = math.max(1, math.ceil(tonumber(blocking[2]) + window - now))
         end
+        if wait > retry_ms then retry_ms = wait end
     end
 end
 
-if retry_ms <= 0 and operation == 'hit' then
-    redis.call('ZADD', key, now, member)
+if not blocked and operation == 'hit' then
+    redis.call('ZADD', key, string.format('%.0f', now), member)
     redis.call('PEXPIRE', key, longest_window + 1000)
+end
+
+if blocked then
+    retry_ms = math.max(1, retry_ms)
 end
 
 return math.ceil(math.max(0, retry_ms))

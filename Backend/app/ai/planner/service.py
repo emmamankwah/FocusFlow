@@ -134,9 +134,10 @@ def get_settings(user_id: int) -> dict:
 
 
 def update_settings(user_id: int, values: dict) -> dict:
-    settings = repo.update_settings(user_id, values)
-    recalculate(user_id)
-    return settings
+    with repo.planner_lock(user_id):
+        settings = repo.update_settings(user_id, values)
+        _recalculate_unlocked(user_id)
+        return settings
 
 
 def list_tasks(user_id: int) -> list[dict]:
@@ -148,23 +149,26 @@ def get_task(user_id: int, task_id: int) -> dict | None:
 
 
 def create_task(user_id: int, values: dict) -> dict:
-    task = repo.create_task(user_id, values)
-    recalculate(user_id)
-    return task
+    with repo.planner_lock(user_id):
+        task = repo.create_task(user_id, values)
+        _recalculate_unlocked(user_id)
+        return task
 
 
 def update_task(user_id: int, task_id: int, values: dict) -> dict | None:
-    task = repo.update_task(user_id, task_id, values)
-    if task is not None:
-        recalculate(user_id)
-    return task
+    with repo.planner_lock(user_id):
+        task = repo.update_task(user_id, task_id, values)
+        if task is not None:
+            _recalculate_unlocked(user_id)
+        return task
 
 
 def delete_task(user_id: int, task_id: int) -> bool:
-    deleted = repo.delete_task(user_id, task_id)
-    if deleted:
-        recalculate(user_id)
-    return deleted
+    with repo.planner_lock(user_id):
+        deleted = repo.delete_task(user_id, task_id)
+        if deleted:
+            _recalculate_unlocked(user_id)
+        return deleted
 
 
 def complete_task(
@@ -173,10 +177,11 @@ def complete_task(
     minutes: int | None,
     outcome: str,
 ) -> dict | None:
-    task = repo.complete_task(user_id, task_id, minutes, outcome)
-    if task is not None:
-        recalculate(user_id)
-    return task
+    with repo.planner_lock(user_id):
+        task = repo.complete_task(user_id, task_id, minutes, outcome)
+        if task is not None:
+            _recalculate_unlocked(user_id)
+        return task
 
 
 def get_availability(user_id: int) -> list[dict]:
@@ -184,9 +189,10 @@ def get_availability(user_id: int) -> list[dict]:
 
 
 def replace_availability(user_id: int, windows: list[dict]) -> list[dict]:
-    availability = repo.replace_availability(user_id, windows)
-    recalculate(user_id)
-    return availability
+    with repo.planner_lock(user_id):
+        availability = repo.replace_availability(user_id, windows)
+        _recalculate_unlocked(user_id)
+        return availability
 
 
 def list_events(user_id: int) -> list[dict]:
@@ -198,23 +204,26 @@ def get_event(user_id: int, event_id: int) -> dict | None:
 
 
 def create_event(user_id: int, values: dict) -> dict:
-    event = repo.create_event(user_id, values)
-    recalculate(user_id)
-    return event
+    with repo.planner_lock(user_id):
+        event = repo.create_event(user_id, values)
+        _recalculate_unlocked(user_id)
+        return event
 
 
 def update_event(user_id: int, event_id: int, values: dict) -> dict | None:
-    event = repo.update_event(user_id, event_id, values)
-    if event is not None:
-        recalculate(user_id)
-    return event
+    with repo.planner_lock(user_id):
+        event = repo.update_event(user_id, event_id, values)
+        if event is not None:
+            _recalculate_unlocked(user_id)
+        return event
 
 
 def delete_event(user_id: int, event_id: int) -> bool:
-    deleted = repo.delete_event(user_id, event_id)
-    if deleted:
-        recalculate(user_id)
-    return deleted
+    with repo.planner_lock(user_id):
+        deleted = repo.delete_event(user_id, event_id)
+        if deleted:
+            _recalculate_unlocked(user_id)
+        return deleted
 
 
 def list_blocks(
@@ -241,10 +250,11 @@ def update_block(user_id: int, block_id: int, values: dict) -> dict | None:
 
 
 def delete_block(user_id: int, block_id: int) -> bool:
-    deleted = repo.delete_block(user_id, block_id)
-    if deleted:
-        recalculate(user_id)
-    return deleted
+    with repo.planner_lock(user_id):
+        deleted = repo.delete_block(user_id, block_id)
+        if deleted:
+            _recalculate_unlocked(user_id)
+        return deleted
 
 
 def complete_block(
@@ -253,10 +263,11 @@ def complete_block(
     minutes: int | None,
     outcome: str,
 ) -> dict | None:
-    block = repo.complete_block(user_id, block_id, minutes, outcome)
-    if block is not None:
-        recalculate(user_id)
-    return block
+    with repo.planner_lock(user_id):
+        block = repo.complete_block(user_id, block_id, minutes, outcome)
+        if block is not None:
+            _recalculate_unlocked(user_id)
+        return block
 
 
 def progress(user_id: int, days: int = 7) -> dict:

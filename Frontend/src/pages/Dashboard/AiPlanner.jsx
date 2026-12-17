@@ -264,11 +264,16 @@ export default function AiPlanner() {
 
       try {
         const doc = await rag.uploadDocument({ file })
-        const chunkSuffix =
-          typeof doc?.chunkCount === 'number' && doc.chunkCount > 0
-            ? ` (${doc.chunkCount} ${doc.chunkCount === 1 ? 'chunk' : 'chunks'})`
-            : ''
-        showToast(`Indexed "${doc?.title || file.name}"${chunkSuffix}`)
+        const label = doc?.title || file.name
+        if (doc?.status === 'processing') {
+          showToast(`Queued "${label}" for indexing`)
+        } else {
+          const chunkSuffix =
+            typeof doc?.chunkCount === 'number' && doc.chunkCount > 0
+              ? ` (${doc.chunkCount} ${doc.chunkCount === 1 ? 'chunk' : 'chunks'})`
+              : ''
+          showToast(`Indexed "${label}"${chunkSuffix}`)
+        }
         setChatMode('documents')
       } catch (err) {
         showToast(err?.message || 'Could not upload document.')

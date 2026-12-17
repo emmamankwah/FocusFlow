@@ -15,6 +15,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import psycopg2
 from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).resolve().parent / ".env")
@@ -69,16 +70,67 @@ def enqueue_ingestion_job(
 
 
 def claim_next_job() -> dict | None:
-    """Atomically claim one runnable job (reclaiming stale running locks first)."""
+    """Atomically claim one runnable job (expiring/reclaiming stale locks first)."""
     conn = _connect()
+    expired_user_ids: list[int] = []
     try:
         with conn.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT id, document_id, user_id
+                FROM ingestion_jobs
+                WHERE status = 'running'
+                  AND locked_at < now() - make_interval(mins => %s)
+                  AND attempts >= max_attempts
+                ORDER BY id
+                """,
+                (STALE_LOCK_MINUTES,),
+            )
+            stale_candidates = cursor.fetchall() or []
+            if stale_candidates:
+                doc_ids = sorted({int(r["document_id"]) for r in stale_candidates})
+                job_ids = sorted({int(r["id"]) for r in stale_candidates})
+                # Acquire locks in canonical order (documents -> ingestion_jobs) to
+                # prevent AB-BA deadlocks with vector_store.delete_document().
+                cursor.execute(
+                    "SELECT id FROM documents WHERE id = ANY(%s) ORDER BY id FOR UPDATE",
+                    (doc_ids,),
+                )
+                cursor.execute(
+                    """
+                    WITH expired AS (
+                        UPDATE ingestion_jobs
+                        SET status = 'failed',
+                            locked_at = NULL,
+                            last_error = COALESCE(NULLIF(last_error, ''), %s),
+                            updated_at = now()
+                        WHERE id = ANY(%s)
+                          AND status = 'running'
+                          AND locked_at < now() - make_interval(mins => %s)
+                          AND attempts >= max_attempts
+                        RETURNING document_id, user_id, last_error
+                    )
+                    UPDATE documents d
+                    SET status = 'failed',
+                        error = COALESCE(NULLIF(expired.last_error, ''), %s),
+                        updated_at = now()
+                    FROM expired
+                    WHERE d.id = expired.document_id
+                      AND d.user_id = expired.user_id
+                      AND d.status != 'ready'
+                    RETURNING d.user_id
+                    """,
+                    (_SAFE_ERROR, job_ids, STALE_LOCK_MINUTES, _SAFE_ERROR),
+                )
+                expired_user_ids = [int(r["user_id"]) for r in (cursor.fetchall() or [])]
+
             cursor.execute(
                 """
                 UPDATE ingestion_jobs
                 SET status = 'queued', locked_at = NULL, updated_at = now()
                 WHERE status = 'running'
                   AND locked_at < now() - make_interval(mins => %s)
+                  AND attempts < max_attempts
                 """,
                 (STALE_LOCK_MINUTES,),
             )
@@ -104,6 +156,8 @@ def claim_next_job() -> dict | None:
             )
             row = cursor.fetchone()
         conn.commit()
+        for uid in set(expired_user_ids):
+            vector_store.invalidate_document_fingerprint(uid)
         return dict(row) if row else None
     except Exception:
         conn.rollback()
@@ -148,6 +202,13 @@ def _mark_job_failed(job: dict, safe_message: str, *, retryable: bool) -> None:
                     (next_run, safe_message, job["id"]),
                 )
             else:
+                # Canonical lock order (documents -> ingestion_jobs) matches delete_document().
+                cursor.execute(
+                    "UPDATE documents "
+                    "SET status = 'failed', error = %s, updated_at = now() "
+                    "WHERE id = %s AND user_id = %s AND status != 'ready'",
+                    (safe_message, int(job["document_id"]), int(job["user_id"])),
+                )
                 cursor.execute(
                     "UPDATE ingestion_jobs "
                     "SET status = 'failed', locked_at = NULL, last_error = %s, updated_at = now() "
@@ -162,15 +223,7 @@ def _mark_job_failed(job: dict, safe_message: str, *, retryable: bool) -> None:
         conn.close()
 
     if not should_retry:
-        try:
-            vector_store.set_document_status(
-                int(job["document_id"]),
-                int(job["user_id"]),
-                "failed",
-                safe_message,
-            )
-        except Exception:
-            logger.exception("Could not mark document %s failed", job["document_id"])
+        vector_store.invalidate_document_fingerprint(int(job["user_id"]))
 
 
 def process_job(job: dict, storage: ObjectStorage | None = None) -> bool:
@@ -181,8 +234,13 @@ def process_job(job: dict, storage: ObjectStorage | None = None) -> bool:
 
     doc = vector_store.get_document(user_id, doc_id)
     if doc is None:
-        _mark_job_succeeded(int(job["id"]))
-        return True
+        logger.info(
+            "Ingestion job %s aborted cleanly: document %s no longer exists",
+            job["id"],
+            doc_id,
+        )
+        _mark_job_failed(job, "Document no longer exists.", retryable=False)
+        return False
     if doc.get("status") == "ready":
         # Idempotent: already processed.
         _mark_job_succeeded(int(job["id"]))
@@ -235,6 +293,9 @@ def process_job(job: dict, storage: ObjectStorage | None = None) -> bool:
                     (doc_id, user_id),
                 )
             conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
         finally:
             conn.close()
 
@@ -244,6 +305,18 @@ def process_job(job: dict, storage: ObjectStorage | None = None) -> bool:
     except (IngestError, extract.UnsupportedDocument) as exc:
         safe_msg = exc.message if isinstance(exc, IngestError) else str(exc)
         _mark_job_failed(job, safe_msg, retryable=False)
+        return False
+    except psycopg2.IntegrityError as exc:
+        if isinstance(exc, psycopg2.errors.ForeignKeyViolation) or getattr(exc, "pgcode", None) == "23503":
+            logger.info(
+                "Ingestion job %s aborted cleanly: document %s was deleted during processing",
+                job["id"],
+                doc_id,
+            )
+            _mark_job_failed(job, "Document was deleted while processing.", retryable=False)
+            return False
+        logger.exception("Ingestion job %s failed (attempt %s)", job["id"], job["attempts"])
+        _mark_job_failed(job, _SAFE_ERROR, retryable=True)
         return False
     except Exception:
         logger.exception("Ingestion job %s failed (attempt %s)", job["id"], job["attempts"])

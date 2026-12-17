@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta, timezone
+from typing import Annotated
 
 import psycopg2
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
 
 from app.ai.rate_limit import ai_user_rate_limit, planner_user_rate_limit
 from app.authentication.security.current_user import get_current_user_id
@@ -15,6 +16,7 @@ from . import repository as repo
 from . import service
 from .engine import PlanResult
 from .schemas import (
+    PG_INT_MAX,
     AvailabilityIn,
     AvailabilityOut,
     CompleteBlockIn,
@@ -39,6 +41,7 @@ from .schemas import (
 
 router = APIRouter(tags=["planner"])
 logger = logging.getLogger(__name__)
+PositivePgId = Annotated[int, Path(ge=1, le=PG_INT_MAX)]
 
 SETTINGS_KEYS = (
     "timezone",
@@ -220,14 +223,14 @@ def create_task(payload: TaskIn, user_id: int = Depends(planner_user_rate_limit)
 
 
 @router.get("/tasks/{task_id}", response_model=TaskOut)
-def get_task(task_id: int, user_id: int = Depends(get_current_user_id)):
+def get_task(task_id: PositivePgId, user_id: int = Depends(get_current_user_id)):
     row = _run(service.get_task, user_id, task_id)
     return _task_json(_require_task(row))
 
 
 @router.patch("/tasks/{task_id}", response_model=TaskOut)
 def update_task(
-    task_id: int,
+    task_id: PositivePgId,
     payload: TaskUpdate,
     user_id: int = Depends(planner_user_rate_limit),
 ):
@@ -237,7 +240,7 @@ def update_task(
 
 
 @router.delete("/tasks/{task_id}", status_code=204)
-def delete_task(task_id: int, user_id: int = Depends(planner_user_rate_limit)):
+def delete_task(task_id: PositivePgId, user_id: int = Depends(planner_user_rate_limit)):
     deleted = _run(service.delete_task, user_id, task_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Task not found.")
@@ -246,7 +249,7 @@ def delete_task(task_id: int, user_id: int = Depends(planner_user_rate_limit)):
 
 @router.post("/tasks/{task_id}/complete", response_model=TaskOut)
 def complete_task(
-    task_id: int,
+    task_id: PositivePgId,
     payload: CompleteTaskIn,
     user_id: int = Depends(planner_user_rate_limit),
 ):
@@ -293,7 +296,7 @@ def create_event(
 
 @router.patch("/events/{event_id}", response_model=FixedEventOut)
 def update_event(
-    event_id: int,
+    event_id: PositivePgId,
     payload: FixedEventUpdate,
     user_id: int = Depends(planner_user_rate_limit),
 ):
@@ -303,11 +306,17 @@ def update_event(
 
 
 @router.delete("/events/{event_id}", status_code=204)
-def delete_event(event_id: int, user_id: int = Depends(planner_user_rate_limit)):
+def delete_event(event_id: PositivePgId, user_id: int = Depends(planner_user_rate_limit)):
     deleted = _run(service.delete_event, user_id, event_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Event not found.")
     return None
+
+
+def _normalize_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
 @router.get("/schedule", response_model=ScheduleOut)
@@ -316,9 +325,18 @@ def get_schedule(
     end: datetime | None = Query(default=None),
     user_id: int = Depends(get_current_user_id),
 ):
-    if start is None and end is None:
-        end = datetime.now(timezone.utc) + timedelta(days=15)
-        start = end - timedelta(days=16)
+    start = _normalize_utc(start)
+    end = _normalize_utc(end)
+    if end is None:
+        settings = _run(service.get_settings, user_id)
+        horizon_days = int(settings.get("horizon_days") or 14)
+        now_utc = datetime.now(timezone.utc)
+        span_days = max(15, horizon_days + 1)
+        if start is None:
+            start = now_utc - timedelta(days=1)
+            end = now_utc + timedelta(days=span_days)
+        else:
+            end = max(now_utc, start) + timedelta(days=span_days)
     rows = _run(service.list_blocks, user_id, start, end)
     return {"blocks": [_block_json(row) for row in rows]}
 
@@ -334,7 +352,7 @@ def create_block(
 
 @router.patch("/schedule/blocks/{block_id}", response_model=ScheduleBlockOut)
 def update_block(
-    block_id: int,
+    block_id: PositivePgId,
     payload: ScheduleBlockUpdate,
     user_id: int = Depends(planner_user_rate_limit),
 ):
@@ -344,7 +362,7 @@ def update_block(
 
 
 @router.delete("/schedule/blocks/{block_id}", status_code=204)
-def delete_block(block_id: int, user_id: int = Depends(planner_user_rate_limit)):
+def delete_block(block_id: PositivePgId, user_id: int = Depends(planner_user_rate_limit)):
     deleted = _run(service.delete_block, user_id, block_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Block not found.")
@@ -356,7 +374,7 @@ def delete_block(block_id: int, user_id: int = Depends(planner_user_rate_limit))
     response_model=ScheduleBlockOut,
 )
 def complete_block(
-    block_id: int,
+    block_id: PositivePgId,
     payload: CompleteBlockIn,
     user_id: int = Depends(planner_user_rate_limit),
 ):

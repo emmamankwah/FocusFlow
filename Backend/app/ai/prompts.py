@@ -1,5 +1,7 @@
 """System prompts shared by the planner chat and RAG answer flows."""
 
+import re
+
 INSUFFICIENT_INFO = (
     "I couldn't find sufficient information in the available documents to "
     "answer this question accurately."
@@ -71,11 +73,19 @@ question using only the retrieved context inside <document_context> below.
 
 def _escape_boundary(text: str, tag: str) -> str:
     """Prevent untrusted data from breaking out of its XML delimiter tag."""
-    return (
-        str(text)
-        .replace(f"</{tag}>", f"&lt;/{tag}&gt;")
-        .replace(f"<{tag}>", f"&lt;{tag}&gt;")
+    cleaned = str(text).replace("\x00", "")
+    pattern = re.compile(
+        rf"<\s*/?\s*{re.escape(tag)}(?![A-Za-z0-9_])(?:[^<>]*>)?",
+        re.IGNORECASE,
     )
+
+    def _replace(match: re.Match[str]) -> str:
+        inner = match.group(0)[1:]
+        if inner.endswith(">"):
+            return f"&lt;{inner[:-1]}&gt;"
+        return f"&lt;{inner}"
+
+    return pattern.sub(_replace, cleaned)
 
 
 def planner_system_prompt(context: str) -> str:

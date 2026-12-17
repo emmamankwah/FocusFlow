@@ -8,7 +8,7 @@ behaviour easy to unit-test and safe to recompute on every change.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 UTC = timezone.utc
@@ -154,34 +154,90 @@ def _subtract_all(
     return result
 
 
+def _day_offset_segments(
+    day: date, tz
+) -> list[tuple[datetime, datetime, timedelta]]:
+    """Return constant-UTC-offset segments covering ``day`` in ``tz``.
+
+    Using exact offset segments ensures weekly local wall-clock intervals handle
+    both fall-back repeated hours (fold=0 and fold=1) and spring-forward gaps.
+    """
+    approx_midnight = datetime.combine(day, time(0, 0), tzinfo=UTC)
+    lo = approx_midnight - timedelta(hours=18)
+    hi = approx_midnight + timedelta(hours=42)
+    off_lo = lo.astimezone(tz).utcoffset() or timedelta(0)
+    off_hi = hi.astimezone(tz).utcoffset() or timedelta(0)
+    if off_lo == off_hi:
+        return [(lo, hi, off_lo)]
+
+    left = 0
+    right = int((hi - lo).total_seconds())
+    while right - left > 1:
+        mid = (left + right) // 2
+        if (lo + timedelta(seconds=mid)).astimezone(tz).utcoffset() == off_lo:
+            left = mid
+        else:
+            right = mid
+    transition = lo + timedelta(seconds=right)
+    return [(lo, transition, off_lo), (transition, hi, off_hi)]
+
+
+def _expand_weekly_specs(
+    specs: list[tuple[int, time, time]],
+    start: datetime,
+    end: datetime,
+    tz,
+) -> list[tuple[datetime, datetime]]:
+    if not specs or end <= start:
+        return []
+    result: list[tuple[datetime, datetime]] = []
+    segments_cache: dict[date, list[tuple[datetime, datetime, timedelta]]] = {}
+    day = start.astimezone(tz).date()
+    last_day = end.astimezone(tz).date()
+    while day <= last_day:
+        weekday = day.weekday()
+        day_specs = [
+            (s_time, e_time)
+            for spec_day, s_time, e_time in specs
+            if spec_day == weekday and e_time > s_time
+        ]
+        if day_specs:
+            segments = segments_cache.get(day)
+            if segments is None:
+                segments = _day_offset_segments(day, tz)
+                segments_cache[day] = segments
+            for start_time, end_time in day_specs:
+                naive_start = datetime.combine(day, start_time)
+                naive_end = datetime.combine(day, end_time)
+                for seg_start, seg_end, offset in segments:
+                    utc_start = max(
+                        seg_start,
+                        (naive_start - offset).replace(tzinfo=UTC),
+                        start,
+                    )
+                    utc_end = min(
+                        seg_end,
+                        (naive_end - offset).replace(tzinfo=UTC),
+                        end,
+                    )
+                    if utc_end > utc_start:
+                        result.append((utc_start, utc_end))
+        day += timedelta(days=1)
+    return _merge(result)
+
+
 def _availability_intervals(
     windows: list[EngineAvailability],
     start: datetime,
     end: datetime,
     tz,
 ) -> list[tuple[datetime, datetime]]:
-    result: list[tuple[datetime, datetime]] = []
-    day = start.astimezone(tz).date()
-    last_day = end.astimezone(tz).date()
-    while day <= last_day:
-        for window in windows:
-            if window.weekday != day.weekday():
-                continue
-            window_start = datetime.combine(
-                day, window.start_time, tzinfo=tz
-            ).astimezone(UTC)
-            window_end = datetime.combine(
-                day, window.end_time, tzinfo=tz
-            ).astimezone(UTC)
-            # Guard against spring-forward DST gaps where naive-to-UTC order can invert.
-            if window_end <= window_start:
-                continue
-            clamped_start = max(window_start, start)
-            clamped_end = min(window_end, end)
-            if clamped_end > clamped_start:
-                result.append((clamped_start, clamped_end))
-        day += timedelta(days=1)
-    return _merge(result)
+    return _expand_weekly_specs(
+        [(w.weekday, w.start_time, w.end_time) for w in windows],
+        start,
+        end,
+        tz,
+    )
 
 
 def _event_intervals(
@@ -190,6 +246,7 @@ def _event_intervals(
     end: datetime,
     tz,
 ) -> list[tuple[datetime, datetime]]:
+    weekly_specs: list[tuple[int, time, time]] = []
     result: list[tuple[datetime, datetime]] = []
     for event in events:
         if event.recurrence == "weekly":
@@ -199,24 +256,7 @@ def _event_intervals(
                 or event.end_time is None
             ):
                 continue
-            day = start.astimezone(tz).date()
-            last_day = end.astimezone(tz).date()
-            while day <= last_day:
-                if day.weekday() == event.weekday:
-                    event_start = datetime.combine(
-                        day, event.start_time, tzinfo=tz
-                    ).astimezone(UTC)
-                    event_end = datetime.combine(
-                        day, event.end_time, tzinfo=tz
-                    ).astimezone(UTC)
-                    if event_end <= event_start:
-                        day += timedelta(days=1)
-                        continue
-                    clamped_start = max(event_start, start)
-                    clamped_end = min(event_end, end)
-                    if clamped_end > clamped_start:
-                        result.append((clamped_start, clamped_end))
-                day += timedelta(days=1)
+            weekly_specs.append((event.weekday, event.start_time, event.end_time))
         else:
             if event.start_at is None or event.end_at is None:
                 continue
@@ -228,6 +268,8 @@ def _event_intervals(
             clamped_end = min(event_end, end)
             if clamped_end > clamped_start:
                 result.append((clamped_start, clamped_end))
+    if weekly_specs:
+        result.extend(_expand_weekly_specs(weekly_specs, start, end, tz))
     return _merge(result)
 
 
@@ -389,8 +431,13 @@ class DeterministicPlanner:
         ]
 
         # Credit any already-planned future/in-progress protected focus blocks
-        # against their task's remaining_minutes so manual blocks are never
-        # double-scheduled.
+        # scheduled BEFORE task.due_at against remaining_minutes so manual
+        # blocks are not double-scheduled, while post-deadline manual blocks do
+        # not falsely reduce deadline risk to zero.
+        due_by_task_id = {
+            task.id: (_to_utc(task.due_at) if task.due_at is not None else None)
+            for task in tasks
+        }
         pre_scheduled_by_task: dict[int, int] = {}
         for block in occupied:
             if (
@@ -400,6 +447,9 @@ class DeterministicPlanner:
             ):
                 b_start = max(_to_utc(block.start_at), now_utc)
                 b_end = _to_utc(block.end_at)
+                due_utc = due_by_task_id.get(block.task_id)
+                if due_utc is not None:
+                    b_end = min(b_end, due_utc)
                 if b_end > b_start:
                     mins = int((b_end - b_start).total_seconds() // 60)
                     pre_scheduled_by_task[block.task_id] = (

@@ -1,6 +1,8 @@
 """Extract text from PDF, Word, text, and image files."""
 
 import io
+import logging
+import threading
 from pathlib import Path
 
 import pytesseract
@@ -9,6 +11,8 @@ from PIL import Image
 from . import config, loaders
 
 UnsupportedDocument = loaders.UnsupportedDocument
+logger = logging.getLogger(__name__)
+_IMAGE_LIMIT_LOCK = threading.Lock()
 
 _IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png"}
 _IMAGE_ALLOWED_MIMES = {"", "image/jpeg", "image/png", "application/octet-stream"}
@@ -24,29 +28,33 @@ def extract_image(data: bytes) -> str:
     if not _is_valid_image_magic(data):
         raise UnsupportedDocument("File does not have a valid PNG or JPEG signature.")
 
-    previous_max = Image.MAX_IMAGE_PIXELS
-    Image.MAX_IMAGE_PIXELS = config.MAX_IMAGE_PIXELS
-    try:
-        with Image.open(io.BytesIO(data)) as image:
-            if (image.format or "").upper() not in _ALLOWED_PIL_FORMATS:
-                raise UnsupportedDocument("Only PNG and JPEG images are supported.")
-            width, height = image.size
-            if width * height > config.MAX_IMAGE_PIXELS:
-                raise UnsupportedDocument("Image dimensions exceed the safety limit.")
-            return pytesseract.image_to_string(
-                image,
-                timeout=config.OCR_TIMEOUT_SECONDS,
-            )
-    except UnsupportedDocument:
-        raise
-    except Image.DecompressionBombError as exc:
-        raise UnsupportedDocument("Image exceeds maximum pixel safety limit.") from exc
-    except RuntimeError as exc:
-        raise UnsupportedDocument("Image OCR timed out or failed.") from exc
-    except Exception as exc:
-        raise UnsupportedDocument("Could not read image file.") from exc
-    finally:
-        Image.MAX_IMAGE_PIXELS = previous_max
+    with _IMAGE_LIMIT_LOCK:
+        previous_max = Image.MAX_IMAGE_PIXELS
+        Image.MAX_IMAGE_PIXELS = config.MAX_IMAGE_PIXELS
+        try:
+            with Image.open(io.BytesIO(data)) as image:
+                if (image.format or "").upper() not in _ALLOWED_PIL_FORMATS:
+                    raise UnsupportedDocument("Only PNG and JPEG images are supported.")
+                width, height = image.size
+                if width * height > config.MAX_IMAGE_PIXELS:
+                    raise UnsupportedDocument("Image dimensions exceed the safety limit.")
+                return pytesseract.image_to_string(
+                    image,
+                    timeout=config.OCR_TIMEOUT_SECONDS,
+                )
+        except UnsupportedDocument:
+            raise
+        except Image.DecompressionBombError as exc:
+            raise UnsupportedDocument("Image exceeds maximum pixel safety limit.") from exc
+        except pytesseract.TesseractNotFoundError as exc:
+            logger.error("Tesseract OCR binary is unavailable: %s", exc)
+            raise UnsupportedDocument("Image OCR is unavailable on this server.") from exc
+        except RuntimeError as exc:
+            raise UnsupportedDocument("Image OCR timed out or failed.") from exc
+        except Exception as exc:
+            raise UnsupportedDocument("Could not read image file.") from exc
+        finally:
+            Image.MAX_IMAGE_PIXELS = previous_max
 
 
 def extract_text(filename, content_type, data):

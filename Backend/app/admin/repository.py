@@ -9,7 +9,10 @@ from psycopg2.extras import RealDictCursor
 
 from app.ai.rag import config as rag_config
 from app.ai.response_cache import response_cache
-from app.authentication.repository.authentication.user_repo import resolve_effective_role
+from app.authentication.repository.authentication.user_repo import (
+    _admin_emails,
+    resolve_effective_role,
+)
 from app.authentication.settings.db import database_connection
 
 UTC = timezone.utc
@@ -50,6 +53,7 @@ def get_platform_analytics(days: int = 14) -> dict:
     since_7d = now - timedelta(days=7)
     since_30d = now - timedelta(days=30)
 
+    admin_emails = sorted(_admin_emails())
     conn = _connect()
     try:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
@@ -58,12 +62,15 @@ def get_platform_analytics(days: int = 14) -> dict:
                 """
                 SELECT
                     COUNT(*)::int AS total_users,
-                    COUNT(*) FILTER (WHERE COALESCE(role, 'user') = 'admin')::int AS admin_count,
+                    COUNT(*) FILTER (
+                        WHERE LOWER(TRIM(COALESCE(role, 'user'))) = 'admin'
+                           OR LOWER(TRIM(email)) = ANY(%s::text[])
+                    )::int AS admin_count,
                     COUNT(*) FILTER (WHERE created_at >= %s)::int AS new_users_7d,
                     COUNT(*) FILTER (WHERE created_at >= %s)::int AS new_users_30d
                 FROM users
                 """,
-                (since_7d, since_30d),
+                (admin_emails, since_7d, since_30d),
             )
             user_stats = dict(cur.fetchone() or {})
 

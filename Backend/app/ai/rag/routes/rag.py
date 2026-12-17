@@ -5,9 +5,10 @@ from __future__ import annotations
 import logging
 import uuid
 from pathlib import Path
+from typing import Annotated
 
 import psycopg2
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Path as ApiPath, UploadFile
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 
@@ -28,6 +29,41 @@ def _require_uploads_enabled() -> None:
             status_code=503,
             detail="Document uploads are currently disabled.",
         )
+
+
+def _reject_title_nul_bytes(title: str | None) -> None:
+    if title and "\x00" in title:
+        raise HTTPException(
+            status_code=400,
+            detail="Document title cannot contain NUL bytes.",
+        )
+
+
+def _cleanup_failed_async_upload(
+    storage,
+    storage_key: str | None,
+    user_id: int,
+    doc_id: int | None,
+) -> None:
+    """Best-effort compensation when an async upload fails mid-flight."""
+    if storage_key:
+        try:
+            storage.delete(storage_key)
+        except Exception:
+            logger.warning(
+                "Failed to delete orphaned object %s after async upload failure",
+                storage_key,
+                exc_info=True,
+            )
+    if doc_id is not None:
+        try:
+            vector_store.delete_document(user_id, doc_id)
+        except Exception:
+            logger.warning(
+                "Failed to delete orphaned document %s after async upload failure",
+                doc_id,
+                exc_info=True,
+            )
 
 
 def _document_json(row: dict) -> dict:
@@ -71,20 +107,25 @@ def upload_document(
             detail=f"File is larger than {config.MAX_UPLOAD_MB} MB.",
         )
     filename = ingest.sanitize_filename(file.filename) or "document"
+    _reject_title_nul_bytes(title)
     resolved_title = (title or Path(filename).stem or "Untitled document").strip()[:200]
+    _reject_title_nul_bytes(resolved_title)
     if not resolved_title:
         resolved_title = "Untitled document"
 
     storage = get_object_storage()
     if storage.enabled:
         storage_key = f"users/{user_id}/uploads/{uuid.uuid4().hex}-{filename}"
+        uploaded_to_storage = False
+        doc_id: int | None = None
         try:
             storage.put_bytes(
                 storage_key,
                 data,
                 content_type=file.content_type or "application/octet-stream",
             )
-            doc_id = vector_store.create_document(
+            uploaded_to_storage = True
+            created = vector_store.create_document(
                 user_id,
                 resolved_title,
                 filename=filename,
@@ -92,22 +133,46 @@ def upload_document(
                 size_bytes=len(data),
                 status="processing",
             )
+            doc_id = int(created["id"] if isinstance(created, dict) else created)
             import worker as ingestion_worker
 
             ingestion_worker.enqueue_ingestion_job(doc_id, user_id, storage_key)
             row = vector_store.get_document(user_id, doc_id)
         except (ObjectStorageUnavailable, ConnectionError, psycopg2.Error) as exc:
+            _cleanup_failed_async_upload(
+                storage,
+                storage_key if uploaded_to_storage else None,
+                user_id,
+                doc_id,
+            )
             logger.exception("Async RAG upload enqueue failed for user %s", user_id)
             raise HTTPException(
                 status_code=503,
                 detail="Document upload queue is temporarily unavailable.",
             ) from exc
         except Exception as exc:
+            _cleanup_failed_async_upload(
+                storage,
+                storage_key if uploaded_to_storage else None,
+                user_id,
+                doc_id,
+            )
             logger.exception("Async RAG upload failed for user %s", user_id)
             raise HTTPException(
                 status_code=500,
                 detail="Could not queue the document.",
             ) from exc
+        if row is None:
+            _cleanup_failed_async_upload(
+                storage,
+                storage_key if uploaded_to_storage else None,
+                user_id,
+                doc_id,
+            )
+            raise HTTPException(
+                status_code=500,
+                detail="Could not queue the document.",
+            )
         return JSONResponse(status_code=202, content=jsonable_encoder(_document_json(row)))
 
     try:
@@ -151,6 +216,8 @@ def create_text_document(
                 f"({config.MAX_INLINE_TEXT_BYTES // 1000} KB)."
             ),
         )
+
+    _reject_title_nul_bytes(payload.title)
 
     title = payload.title.strip()[:200]
     try:
@@ -197,7 +264,7 @@ def list_documents(user_id: int = Depends(ai_user_rate_limit)):
 
 @router.get("/documents/{document_id}")
 def get_document(
-    document_id: int,
+    document_id: Annotated[int, ApiPath(ge=1, le=2_147_483_647)],
     user_id: int = Depends(ai_user_rate_limit),
 ):
     try:
@@ -215,7 +282,7 @@ def get_document(
 
 @router.delete("/documents/{document_id}")
 def delete_document(
-    document_id: int,
+    document_id: Annotated[int, ApiPath(ge=1, le=2_147_483_647)],
     user_id: int = Depends(ai_user_rate_limit),
 ):
     try:

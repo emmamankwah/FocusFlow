@@ -14,15 +14,114 @@ const BOARD_STORAGE_PREFIX = 'focusflow-dashboard-'
 let accessToken = null
 let csrfToken = null
 let refreshPromise = null
+let authEpoch = 0
+let sessionInvalidated = false
+let loggedOutAt = 0
+
+const AUTH_CHANNEL_NAME = 'focusflow-auth'
+const REFRESH_LOCK_NAME = 'focusflow-auth-refresh'
+const REFRESH_MARKER_KEY = 'focusflow-auth-refresh-at'
+let authChannel = null
+let lastCrossTabRefreshAt = 0
+const refreshWaiters = new Set()
 
 const unauthorizedListeners = new Set()
+
+function resolveRefreshWaiters() {
+  for (const resolve of refreshWaiters) {
+    resolve()
+  }
+  refreshWaiters.clear()
+}
+
+function readCrossTabRefreshAt() {
+  try {
+    const raw = localStorage.getItem(REFRESH_MARKER_KEY)
+    const parsed = raw ? Number(raw) : 0
+    return Number.isFinite(parsed) ? parsed : 0
+  } catch {
+    return 0
+  }
+}
+
+function writeCrossTabRefreshAt(ts) {
+  try {
+    localStorage.setItem(REFRESH_MARKER_KEY, String(ts))
+  } catch {
+    // Ignore storage access errors in private browsing modes.
+  }
+}
+
+function getAuthChannel() {
+  if (authChannel) return authChannel
+  if (typeof BroadcastChannel === 'undefined') return null
+  try {
+    authChannel = new BroadcastChannel(AUTH_CHANNEL_NAME)
+    authChannel.addEventListener('message', (event) => {
+      const msg = event?.data
+      if (!msg || typeof msg !== 'object') return
+      if (msg.type === 'token-refreshed') {
+        if (sessionInvalidated) {
+          resolveRefreshWaiters()
+          return
+        }
+        if (loggedOutAt > 0 && (typeof msg.sentAt !== 'number' || msg.sentAt <= loggedOutAt)) {
+          resolveRefreshWaiters()
+          return
+        }
+        const nextToken =
+          typeof msg.accessToken === 'string' && msg.accessToken.trim()
+            ? msg.accessToken.trim()
+            : null
+        if (!nextToken) {
+          resolveRefreshWaiters()
+          return
+        }
+        _applyAccessToken(nextToken)
+        if (typeof msg.csrfToken === 'string' && msg.csrfToken.trim()) {
+          setCsrfToken(msg.csrfToken)
+        }
+        lastCrossTabRefreshAt = Date.now()
+        resolveRefreshWaiters()
+      } else if (msg.type === 'logged-out') {
+        clearAuthenticatedSession()
+        notifyUnauthorized()
+      }
+    })
+  } catch {
+    authChannel = null
+  }
+  return authChannel
+}
+
+getAuthChannel()
+
+function broadcastAuthMessage(payload) {
+  try {
+    getAuthChannel()?.postMessage(payload)
+  } catch {
+    // Ignore channel errors in restricted browser contexts.
+  }
+}
+
+export function markAuthInvalidated() {
+  authEpoch += 1
+  sessionInvalidated = true
+  loggedOutAt = Date.now()
+  resolveRefreshWaiters()
+}
+
+export function notifyCrossTabLogout() {
+  broadcastAuthMessage({ type: 'logged-out', sentAt: Date.now() })
+}
 
 export function getToken() {
   return accessToken
 }
 
-export function setToken(token) {
-  accessToken = typeof token === 'string' && token.trim() ? token.trim() : null
+function _applyAccessToken(token) {
+  const normalized = typeof token === 'string' && token.trim() ? token.trim() : null
+  accessToken = normalized
   // Scrub any legacy persisted credentials from older builds.
   for (const storage of [localStorage, sessionStorage]) {
     try {
@@ -30,6 +129,14 @@ export function setToken(token) {
     } catch {
       // Ignore storage access errors in private browsing modes.
     }
+  }
+  return normalized
+}
+
+export function setToken(token) {
+  const normalized = _applyAccessToken(token)
+  if (normalized) {
+    sessionInvalidated = false
   }
 }
 
@@ -122,12 +229,14 @@ export function clearBoardStorage() {
 }
 
 export function clearAuthenticatedSession() {
+  markAuthInvalidated()
   setToken(null)
   setCsrfToken(null)
   clearBoardStorage()
   for (const storage of [localStorage, sessionStorage]) {
     try {
       storage.removeItem(SESSION_USER_KEY)
+      storage.removeItem(REFRESH_MARKER_KEY)
     } catch {
       // Ignore storage access errors.
     }
@@ -197,17 +306,85 @@ const NO_REFRESH_PATHS = new Set([
 
 const STATE_CHANGING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 
+async function runWithRefreshLock(fn) {
+  if (
+    typeof navigator !== 'undefined' &&
+    typeof navigator.locks?.request === 'function'
+  ) {
+    try {
+      return await navigator.locks.request(REFRESH_LOCK_NAME, fn)
+    } catch (err) {
+      if (err?.name === 'SecurityError' || err?.name === 'NotSupportedError') {
+        return fn()
+      }
+      throw err
+    }
+  }
+  return fn()
+}
+
 /**
- * Single-flight refresh-token rotation. Concurrent callers share one network
- * request so rotating refresh tokens cannot trigger false reuse detection.
+ * Single-flight refresh-token rotation across both concurrent in-tab callers
+ * and sibling tabs (via Web Locks + BroadcastChannel) so rotating refresh
+ * tokens cannot trigger false reuse detection.
  */
 export async function refreshAccessToken() {
   if (refreshPromise) return refreshPromise
 
-  refreshPromise = (async () => {
+  const startedAt = Date.now()
+  const epochAtStart = authEpoch
+  const tokenBeforeRefresh = getToken()
+
+  refreshPromise = runWithRefreshLock(async () => {
+    await Promise.resolve()
+    if (authEpoch !== epochAtStart) {
+      return null
+    }
+
+    // If a sibling tab completed a refresh while we waited for the lock but
+    // its BroadcastChannel message is still queued in the event loop, wait
+    // briefly for it instead of issuing a second /auth/refresh call.
+    if (
+      getAuthChannel() &&
+      readCrossTabRefreshAt() >= startedAt &&
+      lastCrossTabRefreshAt < startedAt &&
+      getToken() === tokenBeforeRefresh
+    ) {
+      await new Promise((resolve) => {
+        const done = () => {
+          clearTimeout(timer)
+          refreshWaiters.delete(done)
+          resolve()
+        }
+        const timer = setTimeout(done, 150)
+        refreshWaiters.add(done)
+      })
+    }
+
+    if (authEpoch !== epochAtStart) {
+      return null
+    }
+
+    const currentToken = getToken()
+    if (
+      currentToken &&
+      (currentToken !== tokenBeforeRefresh || lastCrossTabRefreshAt >= startedAt)
+    ) {
+      return currentToken
+    }
+
+    const clearIfUnchanged = () => {
+      if (authEpoch === epochAtStart && getToken() === tokenBeforeRefresh) {
+        setToken(null)
+      }
+    }
+
     const csrf = await ensureCsrfToken()
+    if (authEpoch !== epochAtStart) {
+      return null
+    }
     if (!csrf) {
-      setToken(null)
+      clearIfUnchanged()
       return null
     }
 
@@ -224,13 +401,13 @@ export async function refreshAccessToken() {
       captureCsrfFromResponse(res)
 
       if (!res.ok) {
-        setToken(null)
+        clearIfUnchanged()
         return null
       }
 
       const contentType = (res.headers.get('content-type') || '').toLowerCase()
       if (!contentType.includes('application/json')) {
-        setToken(null)
+        clearIfUnchanged()
         return null
       }
 
@@ -240,18 +417,26 @@ export async function refreshAccessToken() {
           ? data.access_token.trim()
           : null
 
-      if (!nextToken) {
-        setToken(null)
+      if (!nextToken || authEpoch !== epochAtStart) {
+        if (!nextToken) clearIfUnchanged()
         return null
       }
 
+      const sentAt = Date.now()
       setToken(nextToken)
+      writeCrossTabRefreshAt(sentAt)
+      broadcastAuthMessage({
+        type: 'token-refreshed',
+        accessToken: nextToken,
+        csrfToken: getCsrfToken(),
+        sentAt,
+      })
       return nextToken
     } catch {
-      setToken(null)
+      clearIfUnchanged()
       return null
     }
-  })()
+  })
 
   try {
     return await refreshPromise
@@ -330,6 +515,10 @@ export async function api(
 
   if (!res.ok || bodyError) {
     if (res.status === 401 && !_retried && !NO_REFRESH_PATHS.has(path)) {
+      const latestToken = getToken()
+      if (latestToken && latestToken !== token) {
+        return api(path, { method: upperMethod, body, headers, signal, _retried: true })
+      }
       const refreshed = await refreshAccessToken()
       if (refreshed) {
         return api(path, { method: upperMethod, body, headers, signal, _retried: true })

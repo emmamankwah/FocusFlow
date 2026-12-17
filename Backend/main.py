@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from dotenv import load_dotenv
+import psycopg2
 
 # Load environment variables before importing application modules that read os.getenv().
 load_dotenv(Path(__file__).resolve().parent / ".env")
@@ -83,6 +84,13 @@ def _start_local_redis() -> None:
     logger.info("Local Redis is running.")
 
 
+def _payload_too_large_response() -> JSONResponse:
+    return JSONResponse(
+        {"detail": "Request body is too large."},
+        status_code=413,
+    )
+
+
 class MaxBodySizeMiddleware:
     """Reject oversized HTTP request bodies early (before multipart spooling)."""
 
@@ -100,10 +108,7 @@ class MaxBodySizeMiddleware:
         if raw_cl:
             try:
                 if int(raw_cl) > self.max_bytes:
-                    response = JSONResponse(
-                        status_code=413,
-                        content={"detail": "Request payload is too large."},
-                    )
+                    response = _payload_too_large_response()
                     await response(scope, receive, send)
                     return
             except ValueError:
@@ -111,6 +116,7 @@ class MaxBodySizeMiddleware:
 
         received = 0
         exceeded = False
+        response_started = False
 
         async def limited_receive():
             nonlocal received, exceeded
@@ -123,15 +129,22 @@ class MaxBodySizeMiddleware:
                     raise _PayloadTooLarge()
             return message
 
+        async def guarded_send(message):
+            nonlocal response_started
+            if exceeded and not response_started:
+                return
+            if message.get("type") == "http.response.start":
+                response_started = True
+            await send(message)
+
         try:
-            await self.app(scope, limited_receive, send)
+            await self.app(scope, limited_receive, guarded_send)
         except _PayloadTooLarge:
-            if exceeded:
-                response = JSONResponse(
-                    status_code=413,
-                    content={"detail": "Request payload is too large."},
-                )
-                await response(scope, receive, send)
+            pass
+
+        if exceeded and not response_started:
+            response = _payload_too_large_response()
+            await response(scope, receive, send)
 
 
 class _PayloadTooLarge(Exception):
@@ -172,6 +185,17 @@ async def rate_limit_unavailable_handler(_request, exc: RateLimitUnavailable):
     return JSONResponse(
         status_code=503,
         content={"error": str(exc), "detail": str(exc)},
+    )
+
+
+@app.exception_handler(ConnectionError)
+@app.exception_handler(psycopg2.OperationalError)
+@app.exception_handler(psycopg2.InterfaceError)
+async def database_unavailable_handler(_request, exc: Exception):
+    logger.warning("Service dependency unavailable: %s", type(exc).__name__)
+    return JSONResponse(
+        status_code=503,
+        content={"detail": "Database service is temporarily unavailable."},
     )
 
 
