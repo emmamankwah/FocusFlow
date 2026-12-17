@@ -27,7 +27,7 @@ from app.authentication.security.rate_limit import (
     RateLimitUnavailable,
     close_rate_limiters,
 )
-from app.authentication.security.sessions import cookie_secure
+from app.authentication.security.sessions import cookie_secure, is_production_env
 from app.authentication.settings.db import close_db_pool
 
 logger = logging.getLogger(__name__)
@@ -177,7 +177,21 @@ CORS_ORIGINS = [
     if origin.strip() and origin.strip() != "*"
 ]
 
-app = FastAPI(title=APP_NAME, lifespan=lifespan)
+def _api_docs_disabled() -> bool:
+    raw = os.getenv("DISABLE_API_DOCS")
+    if raw is None or not raw.strip():
+        return is_production_env()
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+_HIDE_DOCS = _api_docs_disabled()
+app = FastAPI(
+    title=APP_NAME,
+    lifespan=lifespan,
+    docs_url=None if _HIDE_DOCS else "/docs",
+    redoc_url=None if _HIDE_DOCS else "/redoc",
+    openapi_url=None if _HIDE_DOCS else "/openapi.json",
+)
 
 
 @app.exception_handler(RateLimitUnavailable)
@@ -220,6 +234,13 @@ async def add_security_headers(request, call_next):
         "Permissions-Policy",
         "camera=(), microphone=(), geolocation=()",
     )
+    response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
+    response.headers.setdefault("Cross-Origin-Resource-Policy", "same-site")
+    if request.url.path not in {"/docs", "/redoc"}:
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'none'; frame-ancestors 'none'",
+        )
     proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "").lower()
     if cookie_secure() or proto == "https":
         response.headers.setdefault(
